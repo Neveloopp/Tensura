@@ -114,6 +114,7 @@ Tensura/
 │   ├── otros/               # sync y utilidades
 │   └── sticker/             # stickers
 ├── web/                     # panel de sub bots (HTML/CSS/JS)
+├── server/multiserver/      # controlador y agentes multi-servidor
 ├── database/                # settings, users, chats, sub bots (JSON)
 └── Sessions/                # credenciales de WhatsApp y sub bots
 ```
@@ -212,6 +213,8 @@ El menú se genera solo con los archivos de `cmds/`. Los nombres principales son
 ### Sistema
 - `sync` — `status`, `pull`, `push [mensaje]`, `reload` o `restart`. Sin git descarga el ZIP del repo, copia los archivos cambiados y elimina los que ya no existen en GitHub.
 - `bots` — muestra cuántos sub bots están conectados y cuántos están registrados.
+- `addserver` — agrega un servidor remoto al sistema multi-servidor: `#addserver <ip> <puerto> <token> [nombre]`. Solo Creador; borra el mensaje después de usarlo.
+- `sv` — muestra el estado de todos los servidores multi-servidor, sus recursos y las asignaciones. Solo Creador.
 - `antiprivado` — `on` u `off` bloquea los mensajes privados de otras personas. Se guarda por bot y el Creador siempre puede seguir usando el bot en privado.
 - `e` / `eval` — evalúa código JavaScript en el contexto del bot y devuelve el resultado tal cual. Solo Creador.
 - `r` — evalúa una expresión JavaScript y devuelve el resultado tal cual. Solo Creador.
@@ -245,6 +248,32 @@ Con el panel activo, cualquier persona puede abrir `http://IP-DEL-HOST:3000`, cr
 - Al vincularse o reconectarse, cada sub bot sigue el canal definido en `SUBBOT_FOLLOW_CHANNEL`.
 - Si la cuenta principal está en un grupo, los sub bots ignoran los mensajes y eventos de ese grupo para no duplicar respuestas.
 - `#bots` informa cuántos sub bots están conectados.
+
+## Multi-servidor para sub bots
+
+`server/multiserver/` permite repartir sub bots entre varios servidores tipo Pterodactyl. El servidor principal ejecuta el controlador y cada servidor remoto ejecuta un agente con token propio; el agente reporta CPU/RAM/carga y levanta los workers que le asigna el controlador.
+
+```bash
+# En cada servidor remoto
+npm install
+npm run ms:agent -- --host 0.0.0.0 --port 4100 --name node-1
+
+# En el servidor principal
+npm run ms:controller
+```
+
+Desde WhatsApp, el Creador puede usar `#addserver <ip> <puerto> <token> [nombre]` y `#sv` para agregar servidores y ver el estado de todos. El controlador también arranca con el bot y mantiene los nodos en segundo plano.
+
+En la terminal, `npm run ms:controller` abre el CLI; `add` pide IP/host, puerto, token y nombre. Después puedes usar `list`, `assign <botId>`, `stop <botId>`, `move <botId> <nodo>`, `rebalance` o `drain <nodo>`. También acepta modo no interactivo con `--add`, `--list`, `--assign`, etc.
+
+- El token se exige en todas las peticiones HTTP y en el WebSocket.
+- El agente genera y guarda un token si no se le pasa uno; usa uno distinto por servidor.
+- El reparto filtra por RAM libre, carga por núcleo y máximo de sub bots; evita saturar nodos.
+- Si un nodo se cae o se drena, el controlador mueve sus sub bots a otro nodo con capacidad.
+- El worker por defecto es de prueba. Para usar sub bots reales, revisa `server/multiserver/README.md` y el adaptador `subbot-worker.ts`; cada nodo necesita el código, la base y las sesiones del sub bot.
+- No hay sincronización automática de sesiones ni de la base entre servidores todavía.
+
+La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md).
 
 ## Actualización desde GitHub
 

@@ -36,6 +36,7 @@ import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
 import { startSubBotWebServer } from './core/web/server.ts'
+import { getMultiServerController, stopMultiServerController } from './server/multiserver/service.ts'
 import { invalidateGroupMeta, normalizeJid } from './core/utils.ts'
 import { installConsoleFilter } from './core/system/consoleFilter.ts'
 
@@ -53,7 +54,7 @@ async function stopServices() {
     flushDB()
   } catch {}
   await Promise.race([
-    Promise.allSettled([webServer?.stop(), subBotManager.shutdown()]),
+    Promise.allSettled([webServer?.stop(), subBotManager.shutdown(), stopMultiServerController()]),
     new Promise(resolve => setTimeout(resolve, 1800)),
   ])
 }
@@ -423,6 +424,12 @@ installConsoleFilter()
   } catch (error: any) {
     console.log(chalk.red('[subbots] No se pudo iniciar:'), error?.message || error)
   }
+
+  void getMultiServerController()
+    .then(() => console.log(chalk.cyan('[multiserver] controlador activo.')))
+    .catch((error: any) =>
+      console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
+    )
 
   if (/^(1|true|yes|on)$/i.test(String(process.env.SUBBOT_WEB_ENABLED || ''))) {
     const rawPort = Number(process.env.SUBBOT_WEB_PORT || 3000)

@@ -1,0 +1,308 @@
+import crypto from 'node:crypto'
+
+export const MULTISERVER_VERSION = '1.0.0'
+export const DEFAULT_HEARTBEAT_MS = 5_000
+export const DEFAULT_STALE_MS = 20_000
+export const DEFAULT_MAX_BOTS = 10
+export const DEFAULT_RESERVE_MEM_MB = 512
+export const DEFAULT_MAX_LOAD_PER_CORE = 1.2
+export const DEFAULT_AGENT_PORT = 4100
+
+export type NodeRuntimeStatus = 'connecting' | 'online' | 'offline' | 'draining' | 'error'
+export type BotRuntimeStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'exited' | 'error'
+
+export type NodeMetrics = {
+  cpuCores: number
+  load1: number
+  load5: number
+  load15: number
+  cpuPercent: number
+  cpuLoadPerCore: number
+  memTotal: number
+  memFree: number
+  memUsed: number
+  memPercent: number
+  diskTotal: number
+  diskFree: number
+  diskPercent: number
+  uptimeSec: number
+  sampledAt: string
+}
+
+export type BotRuntime = {
+  botId: string
+  name: string
+  status: BotRuntimeStatus
+  pid: number | null
+  startedAt: string | null
+  stoppedAt: string | null
+  restarts: number
+  exitCode: number | null
+  lastError: string | null
+}
+
+export type AgentState = {
+  nodeId: string
+  name: string
+  version: string
+  hostname: string
+  platform: string
+  arch: string
+  pid: number
+  startedAt: string
+  uptimeSec: number
+  drain: boolean
+  maxBots: number
+  reserveMemMb: number
+  maxLoadPerCore: number
+  metrics: NodeMetrics
+  bots: BotRuntime[]
+}
+
+export type NodeConfig = {
+  id: string
+  name: string
+  host: string
+  port: number
+  token: string
+  secure: boolean
+  enabled: boolean
+  maxBots: number
+  reserveMemMb: number
+  maxLoadPerCore: number
+  createdAt: string
+  updatedAt: string
+}
+
+export type Assignment = {
+  botId: string
+  nodeId: string
+  name: string
+  env: Record<string, string>
+  status: BotRuntimeStatus | 'assigned'
+  createdAt: string
+  updatedAt: string
+  movedAt: string | null
+  lastError: string | null
+}
+
+export type NodeView = Omit<NodeConfig, 'token'> & {
+  status: NodeRuntimeStatus
+  lastSeenAt: string | null
+  lastError: string | null
+  metrics: NodeMetrics | null
+  bots: BotRuntime[]
+  assignments: number
+  score: number | null
+}
+
+export type ControllerSnapshot = {
+  version: string
+  now: string
+  nodes: NodeView[]
+  assignments: Assignment[]
+}
+
+export type AgentIdentity = {
+  nodeId: string
+  name: string
+  token: string
+  createdAt: string
+}
+
+export type AddNodeInput = {
+  host: string
+  port: number
+  token: string
+  name: string
+  secure?: boolean
+  maxBots?: number
+  reserveMemMb?: number
+  maxLoadPerCore?: number
+}
+
+export type AssignBotInput = {
+  botId: string
+  name?: string
+  env?: Record<string, string>
+  nodeId?: string
+}
+
+export type AgentAssignInput = {
+  botId: string
+  name?: string
+  env?: Record<string, string>
+}
+
+export type WsAgentMessage =
+  | { type: 'hello'; state: AgentState }
+  | { type: 'state'; state: AgentState }
+  | { type: 'pong'; at: string }
+
+export type WsControllerMessage =
+  | { type: 'ping'; at: string }
+  | { type: 'hello'; controller: string; version: string }
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+export function toErrorMessage(error: unknown): string {
+  return String((error as any)?.message || error || 'Error desconocido').slice(0, 500)
+}
+
+export function toNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return clamp(parsed, min, max)
+}
+
+export function toBoolean(value: unknown, fallback = false): boolean {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'string') {
+    if (/^(1|true|yes|on|si|sí)$/i.test(value.trim())) return true
+    if (/^(0|false|no|off)$/i.test(value.trim())) return false
+  }
+  return fallback
+}
+
+export function normalizeHost(value: unknown): string {
+  let raw = String(value || '').trim()
+  raw = raw.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+  raw = raw.replace(/\/.*$/, '')
+  if (raw.startsWith('[')) {
+    const end = raw.indexOf(']')
+    if (end > 0) raw = raw.slice(1, end)
+  } else if ((raw.match(/:/g) || []).length === 1) {
+    raw = raw.replace(/:\d+$/, '')
+  }
+  raw = raw.trim()
+  if (!raw || raw.length > 255 || /\s/.test(raw)) throw new Error('Host inválido.')
+  return raw
+}
+
+export function normalizePort(value: unknown): number {
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Puerto inválido.')
+  return port
+}
+
+export function parseEndpoint(value: unknown, fallbackPort = DEFAULT_AGENT_PORT): { host: string; port: number } {
+  const raw = String(value || '').trim()
+  if (!raw) throw new Error('Indica la IP o el host del servidor.')
+  const ipv6 = raw.match(/^\[([^\]]+)\](?::(\d+))?$/)
+  if (ipv6) return { host: normalizeHost(ipv6[1]), port: normalizePort(ipv6[2] || fallbackPort) }
+  const match = raw.match(/^([^:]+):(\d+)$/)
+  if (match && !raw.includes('::')) return { host: normalizeHost(match[1]), port: normalizePort(match[2]) }
+  return { host: normalizeHost(raw), port: normalizePort(fallbackPort) }
+}
+
+export function normalizeNodeName(value: unknown, fallback = ''): string {
+  const name = String(value || fallback || '').trim().replace(/\s+/g, ' ').slice(0, 60)
+  if (!name) throw new Error('El nombre del servidor es obligatorio.')
+  return name
+}
+
+export function normalizeToken(value: unknown): string {
+  const token = String(value || '').trim()
+  if (!token) throw new Error('El token es obligatorio.')
+  if (token.length < 12 || token.length > 512) throw new Error('El token debe tener entre 12 y 512 caracteres.')
+  return token
+}
+
+export function normalizeBotId(value: unknown): string {
+  const botId = String(value || '').trim()
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(botId)) throw new Error('ID de sub bot inválido.')
+  return botId
+}
+
+export function normalizeEnv(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const env: Record<string, string> = {}
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>).slice(0, 64)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,80}$/.test(key)) continue
+    if (raw === null || raw === undefined) continue
+    env[key] = String(raw).slice(0, 2_000)
+  }
+  return env
+}
+
+export function tokensEqual(left: unknown, right: unknown): boolean {
+  const a = Buffer.from(String(left || ''), 'utf8')
+  const b = Buffer.from(String(right || ''), 'utf8')
+  if (!a.length || a.length !== b.length) return false
+  return crypto.timingSafeEqual(a, b)
+}
+
+export function bearerToken(header: unknown): string {
+  const raw = String(header || '').trim()
+  const match = raw.match(/^Bearer\s+(.+)$/i)
+  return match ? match[1].trim() : ''
+}
+
+export function requestToken(req: { headers?: Record<string, unknown>; url?: string }): string {
+  const header = bearerToken(req.headers?.authorization)
+  if (header) return header
+  try {
+    const url = new URL(String(req.url || ''), 'http://localhost')
+    return String(url.searchParams.get('token') || '')
+  } catch {
+    return ''
+  }
+}
+
+export function randomToken(bytes = 32): string {
+  return crypto.randomBytes(bytes).toString('base64url')
+}
+
+export function randomNodeId(): string {
+  return `node-${crypto.randomBytes(6).toString('hex')}`
+}
+
+export function isBotOnline(bot: BotRuntime | undefined): boolean {
+  return bot?.status === 'running' || bot?.status === 'starting'
+}
+
+export function nodeLoadPerCore(state: AgentState | null): number {
+  if (!state) return 0
+  const measured = Number(state.metrics.cpuLoadPerCore)
+  if (Number.isFinite(measured) && measured >= 0) return measured
+  return state.metrics.load1 / Math.max(1, state.metrics.cpuCores)
+}
+
+export function nodeScore(state: AgentState | null, config: Pick<NodeConfig, 'maxBots' | 'reserveMemMb' | 'maxLoadPerCore'>): number {
+  if (!state) return 0
+  const totalMb = state.metrics.memTotal / 1_000_000
+  const freeMb = state.metrics.memFree / 1_000_000
+  const usable = Math.max(1, totalMb - config.reserveMemMb)
+  const memHeadroom = clamp((freeMb - config.reserveMemMb) / usable, 0, 1)
+  const loadHeadroom = clamp(1 - nodeLoadPerCore(state) / Math.max(0.1, config.maxLoadPerCore), 0, 1)
+  const maxBots = Math.min(config.maxBots, state.maxBots)
+  const slotHeadroom = clamp(1 - state.bots.length / Math.max(1, maxBots), 0, 1)
+  return Number((memHeadroom * 0.45 + loadHeadroom * 0.35 + slotHeadroom * 0.2).toFixed(4))
+}
+
+export function nodeHasCapacity(
+  state: AgentState | null,
+  config: Pick<NodeConfig, 'maxBots' | 'reserveMemMb' | 'maxLoadPerCore'>
+): boolean {
+  if (!state || state.drain) return false
+  const maxBots = Math.min(config.maxBots, state.maxBots)
+  if (state.bots.length >= maxBots) return false
+  const freeMb = state.metrics.memFree / 1_000_000
+  if (freeMb < config.reserveMemMb) return false
+  return nodeLoadPerCore(state) <= config.maxLoadPerCore
+}
+
+export function nodeIsOverloaded(
+  state: AgentState | null,
+  config: Pick<NodeConfig, 'maxBots' | 'reserveMemMb' | 'maxLoadPerCore'>
+): boolean {
+  if (!state) return true
+  const maxBots = Math.min(config.maxBots, state.maxBots)
+  if (state.bots.length > maxBots) return true
+  const freeMb = state.metrics.memFree / 1_000_000
+  if (freeMb < config.reserveMemMb) return true
+  return nodeLoadPerCore(state) > config.maxLoadPerCore
+}
