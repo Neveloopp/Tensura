@@ -11,20 +11,24 @@ Servidor principal
     |  HTTP + token: assign / stop / restart / drain
     v
 Servidor Pterodactyl 1            Servidor Pterodactyl 2
-  agent.ts --port 4100             agent.ts --port 4100
+  remote-agent/agent.ts --port 4100  remote-agent/agent.ts --port 4100
     |                                 |
     +-- worker del sub bot            +-- worker del sub bot
 ```
 
 ## Archivos
 
-- `protocol.ts`: tipos, token, validaciones y cálculo de recursos.
-- `store.ts`: persistencia del controlador y del agente.
-- `resources.ts`: muestreo de CPU, RAM, disco y carga.
-- `controller.ts`: controlador, CLI de administración, heartbeat y reasignación.
-- `agent.ts`: mini servidor HTTP/WebSocket de cada nodo.
-- `worker.ts`: worker de prueba. No conecta WhatsApp.
-- `subbot-worker.ts`: adaptador opcional para arrancar un sub bot real con el manager actual.
+- `remote-agent/`: paquete autónomo que se copia al servidor remoto. Incluye su propio `package.json`, `package-lock.json`, `tsconfig.json`, `.env.example`, README y dependencias.
+- `remote-agent/agent.ts`: mini servidor HTTP/WebSocket de cada nodo.
+- `remote-agent/protocol.ts`: tipos, token, validaciones y cálculo de recursos.
+- `remote-agent/store.ts`: persistencia de la identidad y token del agente.
+- `remote-agent/resources.ts`: muestreo de CPU, RAM, disco y carga.
+- `remote-agent/worker.ts`: worker de prueba. No conecta WhatsApp.
+- `remote-agent/subbot-worker.ts`: adaptador opcional para cargar el manager real desde `MULTISERVER_BOT_ROOT`.
+- `controller.ts`: controlador del servidor principal, CLI, heartbeat y reasignación.
+- `store.ts`: persistencia de nodos y asignaciones del controlador.
+- `service.ts`: arranque y parada del controlador junto con Tensura.
+- `subbot-worker.ts`: adaptador local para arrancar un sub bot con el manager del repo principal.
 
 ## Seguridad
 
@@ -37,16 +41,17 @@ Servidor Pterodactyl 1            Servidor Pterodactyl 2
 
 ## Inicio rápido
 
-Instala dependencias en cada servidor:
+En el servidor principal, instala las dependencias del bot:
 
 ```bash
 npm install
 ```
 
-En cada servidor remoto (Pterodactyl):
+En cada servidor remoto (Pterodactyl), copia la carpeta `remote-agent` completa y ejecuta dentro:
 
 ```bash
-npm run ms:agent -- \
+npm install
+npm start -- \
   --host 0.0.0.0 \
   --port 4100 \
   --name node-1 \
@@ -54,6 +59,8 @@ npm run ms:agent -- \
   --reserve-mem-mb 512 \
   --max-load-per-core 1.2
 ```
+
+El paquete remoto no necesita el resto del repositorio para el agente y el worker de prueba. El controlador sigue en el servidor principal.
 
 El agente imprime su `nodeId`, el token y el puerto. Si no pasas `--token`, genera uno y lo persiste. Abre el puerto TCP en la asignación de Pterodactyl y en el firewall.
 
@@ -166,14 +173,15 @@ MULTISERVER_MOVE_COOLDOWN_MS=60000
 
 Por defecto se levanta `worker.ts`, que solo mantiene un proceso vivo y escribe logs. Sirve para probar el reparto sin conectar WhatsApp.
 
-Para usar el manager actual de sub bots en un nodo que tenga el repositorio, la base y las sesiones:
+Para usar el manager actual de sub bots en un nodo que tenga el repositorio, la base y las sesiones, dentro de `remote-agent`:
 
 ```bash
-MULTISERVER_WORKER_COMMAND="node --import tsx server/multiserver/subbot-worker.ts" \
-npm run ms:agent -- --host 0.0.0.0 --port 4100 --name node-1
+MULTISERVER_BOT_ROOT=/ruta/a/Tensura \
+MULTISERVER_WORKER_COMMAND="node --import tsx subbot-worker.ts" \
+npm start -- --host 0.0.0.0 --port 4100 --name node-1
 ```
 
-El `subbot-worker.ts` hace `startBot(botId)` y mantiene el proceso. Requiere que el nodo tenga:
+El `subbot-worker.ts` del paquete remoto carga `core/subbots/manager.ts` desde `MULTISERVER_BOT_ROOT`, hace `startBot(botId)` y mantiene el proceso. Requiere que el nodo tenga:
 
 - el mismo código del bot;
 - `database/subbots.json` con el registro del sub bot;
@@ -184,7 +192,7 @@ No hay sincronización automática de sesiones ni de la base entre nodos. Si var
 También puedes usar un comando propio:
 
 ```bash
-MULTISERVER_WORKER_COMMAND="node mi-worker.js" npm run ms:agent ...
+MULTISERVER_WORKER_COMMAND="node mi-worker.js" npm start
 ```
 
 El agente agrega `MULTISERVER_BOT_ID`, `MULTISERVER_BOT_NAME`, `MULTISERVER_NODE_ID` y `MULTISERVER_NODE_NAME` al entorno del worker.
@@ -202,9 +210,10 @@ MULTISERVER_RESERVE_MEM_MB=512
 MULTISERVER_MAX_LOAD_PER_CORE=1.2
 MULTISERVER_HEARTBEAT_MS=5000
 MULTISERVER_WORKER_COMMAND=
-MULTISERVER_WORKER=server/multiserver/worker.ts
-MULTISERVER_STORE=database/multiserver.json
+MULTISERVER_WORKER=server/multiserver/remote-agent/worker.ts
 MULTISERVER_AGENT_STORE=database/multiserver-agent.json
+MULTISERVER_BOT_ROOT=
+MULTISERVER_STORE=database/multiserver.json
 MULTISERVER_MAINTAIN_MS=10000
 MULTISERVER_STALE_MS=20000
 MULTISERVER_MOVE_COOLDOWN_MS=60000

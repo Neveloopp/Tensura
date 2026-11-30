@@ -1,5 +1,5 @@
 import { getMultiServerController } from '../../server/multiserver/service.ts'
-import { parseEndpoint } from '../../server/multiserver/protocol.ts'
+import { parseEndpoint } from '../../server/multiserver/remote-agent/protocol.ts'
 
 const USAGE = [
   '╭─〔 AGREGAR SERVIDOR 〕',

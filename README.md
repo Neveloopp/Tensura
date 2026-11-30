@@ -253,10 +253,13 @@ Con el panel activo, cualquier persona puede abrir `http://IP-DEL-HOST:3000`, cr
 
 `server/multiserver/` permite repartir sub bots entre varios servidores tipo Pterodactyl. El servidor principal ejecuta el controlador y cada servidor remoto ejecuta un agente con token propio; el agente reporta CPU/RAM/carga y levanta los workers que le asigna el controlador.
 
+El agente remoto es un paquete autónomo en `server/multiserver/remote-agent/`. Copia esa carpeta completa al otro servidor: incluye su propio `package.json`, `package-lock.json`, dependencias, worker de prueba y configuración. No copies `controller.ts` al servidor remoto.
+
 ```bash
 # En cada servidor remoto
+cd remote-agent
 npm install
-npm run ms:agent -- --host 0.0.0.0 --port 4100 --name node-1
+npm start -- --host 0.0.0.0 --port 4100 --name node-1
 
 # En el servidor principal
 npm run ms:controller
@@ -270,10 +273,10 @@ En la terminal, `npm run ms:controller` abre el CLI; `add` pide IP/host, puerto,
 - El agente genera y guarda un token si no se le pasa uno; usa uno distinto por servidor.
 - El reparto filtra por RAM libre, carga por núcleo y máximo de sub bots; evita saturar nodos.
 - Si un nodo se cae o se drena, el controlador mueve sus sub bots a otro nodo con capacidad.
-- El worker por defecto es de prueba. Para usar sub bots reales, revisa `server/multiserver/README.md` y el adaptador `subbot-worker.ts`; cada nodo necesita el código, la base y las sesiones del sub bot.
+- El worker por defecto es de prueba. Para usar sub bots reales, revisa `server/multiserver/remote-agent/README.md` y el adaptador `subbot-worker.ts`; cada nodo necesita el código, la base y las sesiones del sub bot.
 - No hay sincronización automática de sesiones ni de la base entre servidores todavía.
 
-La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md).
+La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md) y en [`server/multiserver/remote-agent/README.md`](server/multiserver/remote-agent/README.md).
 
 ## Actualización desde GitHub
 

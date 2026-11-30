@@ -1,0 +1,26 @@
+{
+  "name": "tensura-multiserver-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agente autónomo de Tensura Multi-Server para servidores remotos.",
+  "main": "agent.ts",
+  "scripts": {
+    "start": "node --import tsx agent.ts",
+    "agent": "node --import tsx agent.ts",
+    "subbot-worker": "node --import tsx subbot-worker.ts",
+    "check": "node node_modules/typescript/bin/tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "tsx": "^4.19.2",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.2"
+  }
+}

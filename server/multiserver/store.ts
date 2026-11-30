@@ -1,7 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import {
-  MULTISERVER_VERSION,
   normalizeBotId,
   normalizeEnv,
   normalizeHost,
@@ -9,11 +8,9 @@ import {
   normalizePort,
   normalizeToken,
   randomNodeId,
-  randomToken,
-  type AgentIdentity,
   type Assignment,
   type NodeConfig,
-} from './protocol.ts'
+} from './remote-agent/protocol.ts'
 
 type ControllerStoreData = {
   version: number
@@ -23,9 +20,6 @@ type ControllerStoreData = {
 
 const CONTROLLER_STORE = path.resolve(
   process.env.MULTISERVER_STORE || path.join('database', 'multiserver.json')
-)
-const AGENT_STORE = path.resolve(
-  process.env.MULTISERVER_AGENT_STORE || path.join('database', 'multiserver-agent.json')
 )
 
 function ensureDir(file: string) {
@@ -199,41 +193,4 @@ export class MultiServerStore {
   }
 }
 
-export class AgentIdentityStore {
-  load(): AgentIdentity | null {
-    const raw = readJson<AgentIdentity>(AGENT_STORE)
-    if (!raw?.nodeId || !raw?.token) return null
-    return {
-      nodeId: String(raw.nodeId).slice(0, 80),
-      name: String(raw.name || raw.nodeId).slice(0, 60),
-      token: String(raw.token),
-      createdAt: String(raw.createdAt || new Date().toISOString()),
-    }
-  }
-
-  save(identity: AgentIdentity): AgentIdentity {
-    writeJson(AGENT_STORE, {
-      version: MULTISERVER_VERSION,
-      ...identity,
-    })
-    return identity
-  }
-
-  loadOrCreate(input: { name?: string; token?: string; nodeId?: string }): AgentIdentity {
-    const existing = this.load()
-    const identity: AgentIdentity = {
-      nodeId: String(input.nodeId || existing?.nodeId || randomNodeId()).slice(0, 80),
-      name: String(input.name || existing?.name || 'Nodo sin nombre').slice(0, 60),
-      token: normalizeToken(input.token || existing?.token || randomToken(32)),
-      createdAt: existing?.createdAt || new Date().toISOString(),
-    }
-    return this.save(identity)
-  }
-
-  get file(): string {
-    return AGENT_STORE
-  }
-}
-
 export const multiServerStore = new MultiServerStore()
-export const agentIdentityStore = new AgentIdentityStore()

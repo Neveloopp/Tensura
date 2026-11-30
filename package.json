@@ -12,7 +12,7 @@
     "bench": "node --import tsx scripts/benchmark.ts",
     "bench:load": "node --import tsx scripts/loadtime.ts",
     "ms:controller": "node --import tsx server/multiserver/controller.ts",
-    "ms:agent": "node --import tsx server/multiserver/agent.ts",
+    "ms:agent": "node --import tsx server/multiserver/remote-agent/agent.ts",
     "ms:subbot-worker": "node --import tsx server/multiserver/subbot-worker.ts"
   },
   "keywords": [

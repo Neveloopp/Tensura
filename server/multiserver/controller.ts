@@ -33,7 +33,7 @@ import {
   type NodeRuntimeStatus,
   type NodeView,
   type WsAgentMessage,
-} from './protocol.ts'
+} from './remote-agent/protocol.ts'
 
 type NodeRuntime = {
   config: NodeConfig

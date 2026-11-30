@@ -1,3 +1,4 @@
+import 'dotenv/config'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
@@ -604,7 +605,7 @@ async function main() {
     const address = await agent.start()
     console.log(`[multiserver] ${address.name} (${address.nodeId}) escuchando en ${address.host}:${address.port}`)
     console.log(`[multiserver] token: ${address.token}`)
-    console.log(`[multiserver] worker: ${options.workerCommand || 'server/multiserver/worker.ts'}`)
+    console.log(`[multiserver] worker: ${options.workerCommand || 'worker.ts'}`)
     console.log('[multiserver] usa este host, puerto y token al agregar el servidor en el controlador.')
   } catch (error) {
     console.error('[multiserver] no se pudo iniciar:', toErrorMessage(error))
