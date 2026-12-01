@@ -384,17 +384,9 @@ Cambios principales: `readMessages` y presencia ya no bloquean la respuesta, `#p
 
 Estos números son del benchmark local de comandos; no miden la red real ni el consumo del proceso.
 
-## Baileys del fork
+## Baileys oficial
 
-La dependencia apunta al tarball `vendor/baileys-7.0.0-rc14-tensura.1.tgz`, generado desde el release `v7.0.0-rc14-tensura.1` de [`Neveloopp/baileys-tensura`](https://github.com/Neveloopp/baileys-tensura). Se incluye en el repo para que `npm install` funcione en paneles que bloquean dependencias por URL remota, como Pterodactyl. Incluye:
-
-- Timeouts acotados para conexión, consultas, descargas y subidas.
-- Keepalive efectivo de 20 s (máximo 30 s) sin solapar pings.
-- Watchdog de cuerpo inactivo en descargas de medios.
-- Cachés con límite de entradas para sesiones, reintentos y dispositivos.
-- Manejo de frames corruptos sin tumbar el proceso.
-
-Tensura ya no fuerza `keepAliveIntervalMs: 45000` ni la vista previa de alta calidad; usa los valores del fork.
+La dependencia usa `@whiskeysockets/baileys@7.0.0-rc14` desde npm. La versión del protocolo Web se obtiene con `fetchLatestWaWebVersion()`; si la consulta falla, se usa `[2, 3000, 1056409569]` como respaldo. Tensura no fuerza `keepAliveIntervalMs` ni la vista previa de alta calidad.
 
 ## Licencia y acuerdos de atribución
 

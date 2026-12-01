@@ -11,7 +11,6 @@ import readline from 'readline'
 import {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion,
   jidDecode,
   makeCacheableSignalKeyStore,
   makeWASocket,
@@ -32,6 +31,7 @@ import { rememberAudioSticker } from './core/messageCache.ts'
 import { claimIncoming, shouldProcessIncoming } from './core/incoming.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
+import { resolveBaileysVersion } from './core/baileys.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
@@ -197,7 +197,7 @@ async function startBot() {
   try {
     fs.mkdirSync(sessionDir, { recursive: true })
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir)
-    const { version } = await fetchLatestBaileysVersion()
+    const version = await resolveBaileysVersion()
     const registered = Boolean(state.creds.registered)
     let pairingTimer: any = null
 

@@ -6,7 +6,6 @@ import pino from 'pino'
 import {
   Browsers,
   DisconnectReason,
-  fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   useMultiFileAuthState,
@@ -18,6 +17,7 @@ import { smsg } from '../message.ts'
 import { rememberAudioSticker } from '../messageCache.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
+import { resolveBaileysVersion } from '../baileys.ts'
 import { mainBotIsInGroup } from './mainGroups.ts'
 import {
   normalizeSubBotId,
@@ -158,11 +158,7 @@ export class SubBotManager {
 
   private async baileysVersion(): Promise<[number, number, number]> {
     if (this.version) return this.version
-    try {
-      this.version = (await fetchLatestBaileysVersion()).version as [number, number, number]
-    } catch {
-      this.version = [2, 3000, 1044006379]
-    }
+    this.version = await resolveBaileysVersion()
     return this.version
   }
 
