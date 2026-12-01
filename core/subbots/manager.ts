@@ -32,6 +32,9 @@ const logger = pino({ level: 'silent' })
 const SESSION_ROOT = path.resolve(process.env.SUBBOT_SESSION_DIR || path.join('Sessions', 'SubBots'))
 const PAIRING_TTL = Math.max(60_000, Number(process.env.SUBBOT_PAIRING_TTL_MS || 180_000))
 const SUPERVISOR_INTERVAL = Math.max(15_000, Number(process.env.SUBBOT_SUPERVISOR_MS || 30_000))
+const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
+  String(process.env.SUBBOT_SUPERVISOR_ENABLED ?? '1').trim()
+)
 const FOLLOW_CHANNEL = String(
   process.env.SUBBOT_FOLLOW_CHANNEL ?? '120363414217688890@newsletter'
 ).trim()
@@ -124,8 +127,10 @@ export class SubBotManager {
   private instances = new Map<string, Entry>()
   private pending = new Map<string, Entry>()
   private completed = new Map<string, { botId: string; at: number }>()
+  private external = new Set<string>()
   private version: [number, number, number] | null = null
   private supervisorTimer: NodeJS.Timeout | null = null
+  private supervisorPaused = false
   private shuttingDown = false
   private ready = false
 
@@ -133,7 +138,29 @@ export class SubBotManager {
     if (this.ready) return
     await subBotStore.init()
     this.ready = true
-    this.startSupervisor()
+    if (SUPERVISOR_ENABLED) this.startSupervisor()
+  }
+
+  pauseSupervisor() {
+    this.supervisorPaused = true
+    if (this.supervisorTimer) clearInterval(this.supervisorTimer)
+    this.supervisorTimer = null
+  }
+
+  resumeSupervisor() {
+    this.supervisorPaused = false
+    if (this.ready && SUPERVISOR_ENABLED) this.startSupervisor()
+  }
+
+  setExternalBot(botId: string, external: boolean) {
+    const id = String(botId || '').replace(/\D/g, '')
+    if (!id) return
+    if (external) this.external.add(id)
+    else this.external.delete(id)
+  }
+
+  isExternalBot(botId: string): boolean {
+    return this.external.has(String(botId || '').replace(/\D/g, ''))
   }
 
   private mainBotId(): string {
@@ -586,10 +613,14 @@ export class SubBotManager {
     }
   }
 
-  async startAll(): Promise<void> {
+  async startAll(skip?: (record: SubBotRecord) => boolean): Promise<void> {
     await this.init()
     const records = await subBotStore.getEnabled()
-    await Promise.allSettled(records.map(record => this.startBot(record)))
+    await Promise.allSettled(
+      records
+        .filter(record => !this.isExternalBot(record.botId) && !skip?.(record))
+        .map(record => this.startBot(record))
+    )
   }
 
   async adoptLegacyBots(ownerAccountId: string, managerPhone: string): Promise<number> {
@@ -606,6 +637,9 @@ export class SubBotManager {
       typeof recordOrId === 'string' ? await subBotStore.get(recordOrId) : recordOrId
     if (!record) throw new Error('Sub bot no encontrado.')
     this.assertCanManage(ownerAccountId, record.ownerAccountId)
+    if (this.isExternalBot(record.botId)) {
+      throw new Error('El sub bot está asignado a un servidor remoto.')
+    }
     const current = this.instances.get(record.botId)
     if (current && !current.stopRequested && current.status !== 'offline' && current.status !== 'error') {
       return this.publicBot(record, current)
@@ -724,11 +758,36 @@ export class SubBotManager {
     return true
   }
 
+  async stopLocalBot(botId: string): Promise<boolean> {
+    await this.init()
+    const id = String(botId || '').replace(/\D/g, '')
+    const entry = this.instances.get(id)
+    if (entry) {
+      const socket = entry.sock?.ws
+      entry.stopRequested = true
+      this.clearAllTimers(entry)
+      this.closeSocket(entry, 'Sub bot movido a otro servidor')
+      this.instances.delete(id)
+      if (socket && socket.readyState !== 3) {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 1_500)
+          socket.once?.('close', () => {
+            clearTimeout(timer)
+            resolve()
+          })
+        })
+      }
+    }
+    await subBotStore.markStopped(id).catch(() => undefined)
+    return true
+  }
+
   async stopBot(botId: string, ownerAccountId?: string): Promise<boolean> {
     await this.init()
     const id = String(botId || '').replace(/\D/g, '')
     const record = await subBotStore.get(id)
     if (ownerAccountId !== undefined && (!record || record.ownerAccountId !== ownerAccountId)) this.forbidden()
+    this.external.delete(id)
     const entry = this.instances.get(id)
     if (entry) {
       entry.stopRequested = true
@@ -818,13 +877,14 @@ export class SubBotManager {
   }
 
   startSupervisor() {
-    if (this.supervisorTimer) return
+    if (this.supervisorPaused || this.supervisorTimer) return
     this.supervisorTimer = setInterval(() => {
       if (this.shuttingDown) return
       void subBotStore
         .getEnabled()
         .then(records => {
           for (const record of records) {
+            if (this.isExternalBot(record.botId)) continue
             const entry = this.instances.get(record.botId)
             if (entry && entry.status !== 'offline' && entry.status !== 'error') continue
             if (entry?.reconnectTimer) continue

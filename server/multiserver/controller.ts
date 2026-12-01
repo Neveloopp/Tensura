@@ -1,20 +1,25 @@
+import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline/promises'
 import { stdin as input, stdout as output } from 'node:process'
 import { pathToFileURL } from 'node:url'
 import WebSocket from 'ws'
+import { subBotStore, type SubBotRecord } from '../../core/subbots/store.ts'
 import { multiServerStore } from './store.ts'
 import {
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_MAX_BOTS,
   DEFAULT_MAX_LOAD_PER_CORE,
   DEFAULT_RESERVE_MEM_MB,
+  DEFAULT_SESSION_MAX_BYTES,
+  DEFAULT_SESSION_MAX_FILES,
   MULTISERVER_VERSION,
   normalizeBotId,
   normalizeEnv,
   normalizeHost,
   normalizeNodeName,
   normalizePort,
+  normalizeSessionId,
   normalizeToken,
   nodeHasCapacity,
   nodeIsOverloaded,
@@ -32,6 +37,8 @@ import {
   type NodeConfig,
   type NodeRuntimeStatus,
   type NodeView,
+  type SessionBundle,
+  type SessionFile,
   type WsAgentMessage,
 } from './remote-agent/protocol.ts'
 
@@ -47,11 +54,22 @@ type NodeRuntime = {
   refreshing: boolean
 }
 
+export type ControllerHooks = {
+  setExternalBot?: (botId: string, external: boolean) => void | Promise<void>
+  stopLocalBot?: (botId: string) => void | Promise<void>
+  startLocalBot?: (botId: string) => void | Promise<void>
+  disableLocalBot?: (botId: string) => void | Promise<void>
+}
+
 type ControllerOptions = {
   maintainMs: number
   staleMs: number
   requestTimeoutMs: number
   moveCooldownMs: number
+  importIntervalMs: number
+  rebalanceThreshold: number
+  autoImport: boolean
+  hooks: ControllerHooks
 }
 
 type ParsedArgs = {
@@ -59,6 +77,17 @@ type ParsedArgs = {
   target: string
   flags: Map<string, string | true>
 }
+
+const LOCAL_SESSION_ROOT = path.resolve(
+  process.env.SUBBOT_SESSION_DIR || path.join('Sessions', 'SubBots')
+)
+const SESSION_MAX_BYTES = Math.round(
+  toNumber(process.env.MULTISERVER_SESSION_MAX_MB, DEFAULT_SESSION_MAX_BYTES / 1_000_000, 1, 256) *
+    1_000_000
+)
+const SESSION_MAX_FILES = Math.round(
+  toNumber(process.env.MULTISERVER_SESSION_MAX_FILES, DEFAULT_SESSION_MAX_FILES, 1, 10_000)
+)
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -76,6 +105,85 @@ function formatUptime(seconds: number): string {
   if (days) return `${days}d ${hours}h`
   if (hours) return `${hours}h ${minutes}m`
   return `${minutes}m`
+}
+
+
+function safeSessionFile(value: unknown): string {
+  const relative = String(value || '').replace(/\\/g, '/').trim()
+  if (!relative || relative.length > 300 || relative.startsWith('/')) {
+    throw new Error('Ruta de sesión inválida.')
+  }
+  const parts = relative.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..' || part.includes(':'))) {
+    throw new Error('Ruta de sesión inválida.')
+  }
+  return parts.join(path.sep)
+}
+
+async function readLocalSession(sessionId: string): Promise<SessionBundle> {
+  const id = normalizeSessionId(sessionId)
+  const root = path.join(LOCAL_SESSION_ROOT, id)
+  if (!fs.existsSync(root)) throw new Error('La sesión del sub bot no existe en el servidor principal.')
+  const files: SessionFile[] = []
+  let total = 0
+  const walk = async (dir: string, prefix = '') => {
+    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+      if (files.length >= SESSION_MAX_FILES) {
+        throw new Error(SESSION_MAX_FILES === 0 ? 'Sesión inválida.' : 'La sesión tiene demasiados archivos.')
+      }
+      if (entry.isSymbolicLink()) continue
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(full, relative)
+        continue
+      }
+      if (!entry.isFile()) continue
+      const stat = await fs.promises.stat(full)
+      if (total + stat.size > SESSION_MAX_BYTES) {
+        throw new Error('La sesión del sub bot es demasiado grande para sincronizarla.')
+      }
+      total += stat.size
+      files.push({
+        path: relative,
+        data: (await fs.promises.readFile(full)).toString('base64'),
+        mode: stat.mode & 0o777,
+      })
+    }
+  }
+  await walk(root)
+  if (!files.some(file => file.path === 'creds.json')) {
+    throw new Error('La sesión no tiene creds.json; el sub bot no puede moverse.')
+  }
+  return { sessionId: id, files }
+}
+
+async function writeLocalSession(bundle: SessionBundle): Promise<void> {
+  const id = normalizeSessionId(bundle.sessionId)
+  const root = path.join(LOCAL_SESSION_ROOT, id)
+  await fs.promises.mkdir(root, { recursive: true })
+  if (bundle.files.length > SESSION_MAX_FILES) {
+    throw new Error('La sesión tiene demasiados archivos.')
+  }
+  let total = 0
+  for (const file of bundle.files) {
+    const relative = safeSessionFile(file.path)
+    const data = Buffer.from(String(file.data || ''), 'base64')
+    total += data.length
+    if (!data.length || total > SESSION_MAX_BYTES) {
+      throw new Error('La sesión del sub bot es demasiado grande para guardarla.')
+    }
+    const target = path.join(root, relative)
+    const resolved = path.resolve(target)
+    if (!resolved.startsWith(`${path.resolve(root)}${path.sep}`)) {
+      throw new Error('Ruta de sesión inválida.')
+    }
+    await fs.promises.mkdir(path.dirname(resolved), { recursive: true })
+    const temporary = `${resolved}.${process.pid}.${Date.now()}.tmp`
+    await fs.promises.writeFile(temporary, data, { mode: Number(file.mode) || 0o600 })
+    await fs.promises.rename(temporary, resolved)
+    await fs.promises.chmod(resolved, Number(file.mode) || 0o600).catch(() => undefined)
+  }
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
@@ -120,8 +228,15 @@ export class MultiServerController {
   private options: ControllerOptions
   private timer: NodeJS.Timeout | null = null
   private maintaining = false
+  private reconciling = false
   private stopping = false
   private started = false
+  private lastReconcileAt = 0
+  private failedImports = new Map<string, number>()
+  private stoppingOrphans = new Set<string>()
+  private pendingAssignments = new Set<string>()
+  private localStopped = new Set<string>()
+  private assignmentQueues = new Map<string, Promise<unknown>>()
 
   constructor(options: Partial<ControllerOptions> = {}) {
     this.options = {
@@ -152,7 +267,39 @@ export class MultiServerController {
           600_000
         )
       ),
+      importIntervalMs: Math.round(
+        toNumber(
+          options.importIntervalMs || process.env.MULTISERVER_IMPORT_INTERVAL_MS,
+          30_000,
+          5_000,
+          600_000
+        )
+      ),
+      rebalanceThreshold: toNumber(
+        options.rebalanceThreshold || process.env.MULTISERVER_REBALANCE_THRESHOLD,
+        0.2,
+        0.01,
+        1
+      ),
+      autoImport:
+        options.autoImport ??
+        (Boolean(options.hooks?.stopLocalBot) && toBoolean(process.env.MULTISERVER_AUTO_IMPORT, true)),
+      hooks: options.hooks || {},
     }
+  }
+
+  setHooks(hooks: ControllerHooks) {
+    this.options.hooks = { ...this.options.hooks, ...hooks }
+  }
+
+  hasOnlineNode(): boolean {
+    return [...this.runtimes.values()].some(
+      runtime =>
+        runtime.config.enabled &&
+        (runtime.status === 'online' || runtime.status === 'draining') &&
+        Boolean(runtime.state) &&
+        !runtime.state?.drain
+    )
   }
 
   get storeFile(): string {
@@ -295,6 +442,42 @@ export class MultiServerController {
         lastError: bot.lastError,
       })
     }
+
+    for (const bot of state.bots) {
+      if (bot.status !== 'running' && bot.status !== 'starting' && bot.status !== 'stopping') {
+        continue
+      }
+      const assignment = multiServerStore.getAssignment(bot.botId)
+      if (assignment?.nodeId === runtime.config.id) {
+        void Promise.resolve(this.options.hooks.setExternalBot?.(bot.botId, true)).catch(
+          () => undefined
+        )
+        if (!this.localStopped.has(bot.botId)) {
+          this.localStopped.add(bot.botId)
+          void Promise.resolve(this.options.hooks.stopLocalBot?.(bot.botId)).catch(() => undefined)
+        }
+        continue
+      }
+      if (this.pendingAssignments.has(bot.botId)) continue
+      void this.stopOrphan(runtime, bot.botId)
+    }
+  }
+
+  private async stopOrphan(runtime: NodeRuntime, botId: string) {
+    const key = `${runtime.config.id}:${botId}`
+    if (this.stoppingOrphans.has(key)) return
+    this.stoppingOrphans.add(key)
+    try {
+      const response = await this.agentRequest(
+        runtime.config,
+        'POST',
+        `/bots/${encodeURIComponent(botId)}/stop`
+      )
+      if (response.state) this.applyState(runtime, response.state)
+    } catch {
+    } finally {
+      setTimeout(() => this.stoppingOrphans.delete(key), 15_000).unref?.()
+    }
   }
 
   private async fetchState(config: NodeConfig): Promise<AgentState> {
@@ -315,10 +498,11 @@ export class MultiServerController {
     config: NodeConfig,
     method: string,
     route: string,
-    body?: unknown
+    body?: unknown,
+    timeoutMs = this.options.requestTimeoutMs
   ): Promise<any> {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), this.options.requestTimeoutMs)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const response = await fetch(this.endpoint(config, route), {
         method,
@@ -375,6 +559,52 @@ export class MultiServerController {
     await Promise.allSettled(jobs)
   }
 
+  async reconcileExistingBots(): Promise<number> {
+    if (!this.options.autoImport || this.reconciling || this.stopping) return 0
+    if (!this.hasOnlineNode() && this.runtimes.size && !this.lastReconcileAt) {
+      await this.waitForOnline(5_000)
+    }
+    if (!this.hasOnlineNode()) return 0
+    this.reconciling = true
+    let assigned = 0
+    try {
+      await this.refreshAll(false)
+      await subBotStore.init()
+      const records = await subBotStore.getEnabled()
+      const assignments = multiServerStore.assignments()
+
+      for (const assignment of assignments) {
+        await this.options.hooks.setExternalBot?.(assignment.botId, true)
+        if (this.isRemoteRunning(assignment.botId)) {
+          this.localStopped.add(assignment.botId)
+          await this.options.hooks.stopLocalBot?.(assignment.botId)
+        }
+      }
+
+      for (const record of records) {
+        if (this.stopping) break
+        if (multiServerStore.getAssignment(record.botId)) continue
+        const failedAt = this.failedImports.get(record.botId) || 0
+        if (Date.now() - failedAt < this.options.importIntervalMs) continue
+        try {
+          await this.assignBot({ botId: record.botId, name: record.name })
+          this.failedImports.delete(record.botId)
+          assigned += 1
+        } catch (error) {
+          this.failedImports.set(record.botId, Date.now())
+          await this.fallbackLocalBot(record)
+          console.log(
+            `[multiserver] no se pudo mover ${record.botId}: ${toErrorMessage(error)}`
+          )
+        }
+      }
+      this.lastReconcileAt = Date.now()
+      return assigned
+    } finally {
+      this.reconciling = false
+    }
+  }
+
   private coolingDown(assignment: Assignment): boolean {
     if (!assignment.movedAt) return false
     const age = Date.now() - Date.parse(assignment.movedAt)
@@ -382,6 +612,15 @@ export class MultiServerController {
   }
 
   private async restartOnCurrent(assignment: Assignment, runtime: NodeRuntime): Promise<boolean> {
+    await this.exportAssignmentSession(assignment)
+    const record = await subBotStore.get(assignment.botId).catch(() => null)
+    if (!record?.enabled) {
+      await this.stopRemoteAssignment(assignment)
+      multiServerStore.removeAssignment(assignment.botId)
+      this.localStopped.delete(assignment.botId)
+      await this.options.hooks.setExternalBot?.(assignment.botId, false)
+      return false
+    }
     multiServerStore.removeAssignment(assignment.botId)
     try {
       await this.assignBot({
@@ -391,14 +630,8 @@ export class MultiServerController {
         nodeId: runtime.config.id,
       })
       return true
-    } catch (error) {
-      multiServerStore.saveAssignment({
-        ...assignment,
-        status: 'error',
-        updatedAt: new Date().toISOString(),
-        movedAt: new Date().toISOString(),
-        lastError: toErrorMessage(error),
-      })
+    } catch {
+      multiServerStore.removeAssignment(assignment.botId)
       return false
     }
   }
@@ -460,6 +693,12 @@ export class MultiServerController {
       }
       await this.relocateUnhealthy()
       await this.rebalanceInternal(false)
+      if (
+        this.options.autoImport &&
+        Date.now() - this.lastReconcileAt >= this.options.importIntervalMs
+      ) {
+        await this.reconcileExistingBots()
+      }
     } finally {
       this.maintaining = false
     }
@@ -528,20 +767,36 @@ export class MultiServerController {
     }
     this.runtimes.set(config.id, runtime)
     this.connectNode(runtime)
+    if (this.options.autoImport) {
+      void this.reconcileExistingBots().catch(error => {
+        console.log(`[multiserver] auto-importación: ${toErrorMessage(error)}`)
+      })
+    }
     return config
   }
 
   async removeNode(target: string): Promise<boolean> {
     const runtime = this.runtimeFor(target)
     const assignments = multiServerStore.findAssignmentByNode(runtime.config.id)
+    if (
+      assignments.length &&
+      runtime.status !== 'online' &&
+      runtime.status !== 'draining'
+    ) {
+      throw new Error(
+        'No se puede quitar un servidor sin conexión que todavía tiene sub bots asignados.'
+      )
+    }
     for (const assignment of assignments) {
-      if (runtime.status === 'online' || runtime.status === 'draining') {
-        try {
-          await this.agentRequest(runtime.config, 'POST', `/bots/${encodeURIComponent(assignment.botId)}/stop`)
-        } catch {
-        }
+      const moved = await this.relocate(assignment, undefined, true)
+      if (!moved) {
+        await this.exportAssignmentSession(assignment)
+        await this.stopRemoteAssignment(assignment)
+        multiServerStore.removeAssignment(assignment.botId)
+        await this.options.hooks.setExternalBot?.(assignment.botId, false)
+        const record = await subBotStore.get(assignment.botId).catch(() => null)
+        if (record?.enabled) await this.options.hooks.startLocalBot?.(assignment.botId)
       }
-      multiServerStore.removeAssignment(assignment.botId)
     }
     if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer)
     runtime.reconnectTimer = null
@@ -556,7 +811,11 @@ export class MultiServerController {
     return multiServerStore.removeNode(runtime.config.id)
   }
 
-  private async chooseCandidates(message: string, nodeId?: string): Promise<NodeRuntime[]> {
+  private async chooseCandidates(
+    message: string,
+    nodeId?: string,
+    requireReal = false
+  ): Promise<NodeRuntime[]> {
     const explicit = nodeId ? this.runtimeFor(nodeId) : null
     if (explicit && !explicit.config.enabled) throw new Error('El servidor está deshabilitado.')
     const candidates: NodeRuntime[] = []
@@ -569,6 +828,7 @@ export class MultiServerController {
       if (stale || !runtime.state) await this.refreshNode(runtime)
       if (!runtime.state) continue
       if (runtime.status === 'draining' || !runtime.state) continue
+      if (requireReal && !runtime.state.realBots) continue
       if (!nodeHasCapacity(runtime.state, runtime.config)) continue
       candidates.push(runtime)
     }
@@ -582,11 +842,95 @@ export class MultiServerController {
     return candidates
   }
 
+  private async exportAssignmentSession(assignment: Assignment): Promise<boolean> {
+    const runtime = this.runtimes.get(assignment.nodeId)
+    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
+    try {
+      const exported = await this.agentRequest(
+        runtime.config,
+        'GET',
+        `/bots/${encodeURIComponent(assignment.botId)}/session`,
+        undefined,
+        Math.max(60_000, this.options.requestTimeoutMs * 4)
+      )
+      if (!exported?.session?.files?.length) return false
+      if (!exported.session.files.some((file: SessionFile) => file.path === 'creds.json')) return false
+      await writeLocalSession(exported.session)
+      if (exported?.record) await subBotStore.upsert(exported.record).catch(() => undefined)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async stopRemoteAssignment(assignment: Assignment): Promise<void> {
+    const runtime = this.runtimes.get(assignment.nodeId)
+    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return
+    try {
+      const response = await this.agentRequest(
+        runtime.config,
+        'POST',
+        `/bots/${encodeURIComponent(assignment.botId)}/stop`
+      )
+      if (response.state) this.applyState(runtime, response.state)
+    } catch {
+    }
+  }
+
+  private async prepareLocalBot(botId: string): Promise<SubBotRecord | null> {
+    const record = await subBotStore.get(botId).catch(() => null)
+    this.localStopped.add(botId)
+    await this.options.hooks.setExternalBot?.(botId, true)
+    await this.options.hooks.stopLocalBot?.(botId)
+    return record
+  }
+
+  private async fallbackLocalBot(record: SubBotRecord | null): Promise<void> {
+    if (!record) return
+    this.localStopped.delete(record.botId)
+    await this.options.hooks.setExternalBot?.(record.botId, false)
+    if (!record.enabled) return
+    try {
+      await this.options.hooks.startLocalBot?.(record.botId)
+    } catch (error) {
+      console.log(`[multiserver] no se pudo restaurar ${record.botId} en local: ${toErrorMessage(error)}`)
+    }
+  }
+
+  private enqueueBotAssign<T>(botId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.assignmentQueues.get(botId) || Promise.resolve()
+    const next = previous.then(operation, operation)
+    const cleanup = next.then(
+      () => undefined,
+      () => undefined
+    )
+    this.assignmentQueues.set(botId, cleanup)
+    void cleanup.then(() => {
+      if (this.assignmentQueues.get(botId) === cleanup) this.assignmentQueues.delete(botId)
+    })
+    return next
+  }
+
   async assignBot(input: AssignBotInput): Promise<Assignment> {
     const botId = normalizeBotId(input.botId)
+    return this.enqueueBotAssign(botId, () => this.assignBotInternal(input, botId))
+  }
+
+  private async assignBotInternal(input: AssignBotInput, botId: string): Promise<Assignment> {
     const env = normalizeEnv(input.env)
-    const name = String(input.name || botId).trim().slice(0, 80) || botId
     const existing = multiServerStore.getAssignment(botId)
+    let record = input.record || (await subBotStore.get(botId).catch(() => null))
+    if (!record) record = null
+    if (record && record.botId !== botId) throw new Error('El registro no corresponde al sub bot.')
+    if (record && !record.enabled) {
+      if (existing) {
+        await this.exportAssignmentSession(existing)
+        await this.stopRemoteAssignment(existing)
+        multiServerStore.removeAssignment(botId)
+      }
+      await this.options.hooks.setExternalBot?.(botId, false)
+      throw new Error('El sub bot está deshabilitado.')
+    }
     if (existing) {
       const runtime = this.runtimes.get(existing.nodeId)
       const bot = runtime?.state?.bots.find(item => item.botId === botId)
@@ -597,78 +941,139 @@ export class MultiServerController {
         (bot.status === 'running' || bot.status === 'starting') &&
         (!input.nodeId || input.nodeId === runtime.config.id)
       ) {
+        await this.prepareLocalBot(botId)
         return existing
       }
+      const exported = await this.exportAssignmentSession(existing)
+      const existingRuntime = this.runtimes.get(existing.nodeId)
+      if (
+        !exported &&
+        existingRuntime &&
+        (existingRuntime.status === 'online' || existingRuntime.status === 'draining')
+      ) {
+        throw new Error('No se pudo exportar la sesión del sub bot antes de reasignarlo.')
+      }
+      await this.stopRemoteAssignment(existing)
       multiServerStore.removeAssignment(botId)
     }
 
+    let session = input.session || null
+    const name = String(input.name || record?.name || botId).trim().slice(0, 80) || botId
     const candidates = await this.chooseCandidates(
       'No hay servidores con recursos disponibles.',
-      input.nodeId
+      input.nodeId,
+      Boolean(record)
     )
-    let lastError: unknown = null
-    for (const target of candidates) {
-      try {
-        const response = await this.agentRequest(target.config, 'POST', '/assign', {
-          botId,
-          name,
-          env,
-        })
-        if (response.state) this.applyState(target, response.state)
-        const bot = (response.state?.bots || []).find((item: any) => item.botId === botId)
-        const now = new Date().toISOString()
-        const assignment: Assignment = {
-          botId,
-          nodeId: target.config.id,
-          name,
-          env,
-          status: (bot?.status || 'assigned') as BotRuntimeStatus | 'assigned',
-          createdAt: existing?.createdAt || now,
-          updatedAt: now,
-          movedAt: now,
-          lastError: bot?.lastError || null,
-        }
-        return multiServerStore.saveAssignment(assignment)
-      } catch (error) {
-        lastError = error
+    const localRecord = await this.prepareLocalBot(botId)
+    if (!session) {
+      const sessionId = record?.sessionId || localRecord?.sessionId
+      if (!sessionId) {
+        await this.fallbackLocalBot(localRecord)
+        throw new Error('La sesión del sub bot no existe en el servidor principal.')
       }
+      session = await readLocalSession(sessionId)
     }
+    let lastError: unknown = null
+    this.pendingAssignments.add(botId)
+    try {
+      for (const target of candidates) {
+        try {
+          const response = await this.agentRequest(target.config, 'POST', '/assign', {
+            botId,
+            name,
+            env,
+            record,
+            session,
+          })
+          const bot = (response.state?.bots || []).find((item: any) => item.botId === botId)
+          const now = new Date().toISOString()
+          const assignment: Assignment = {
+            botId,
+            nodeId: target.config.id,
+            name,
+            env,
+            status: (bot?.status || 'assigned') as BotRuntimeStatus | 'assigned',
+            createdAt: existing?.createdAt || now,
+            updatedAt: now,
+            movedAt: now,
+            lastError: bot?.lastError || null,
+          }
+          const saved = multiServerStore.saveAssignment(assignment)
+          this.localStopped.add(botId)
+          if (response.state) this.applyState(target, response.state)
+          return saved
+        } catch (error) {
+          lastError = error
+          try {
+            const check = await this.agentRequest(
+              target.config,
+              'GET',
+              `/bots/${encodeURIComponent(botId)}`,
+              undefined,
+              5_000
+            )
+            const remoteBot = check?.bot
+            if (remoteBot && (remoteBot.status === 'running' || remoteBot.status === 'starting')) {
+              const now = new Date().toISOString()
+              const saved = multiServerStore.saveAssignment({
+                botId,
+                nodeId: target.config.id,
+                name,
+                env,
+                status: remoteBot.status,
+                createdAt: existing?.createdAt || now,
+                updatedAt: now,
+                movedAt: now,
+                lastError: remoteBot.lastError || null,
+              })
+              this.localStopped.add(botId)
+              return saved
+            }
+          } catch {
+          }
+        }
+      }
+    } finally {
+      this.pendingAssignments.delete(botId)
+    }
+    if (!localRecord) await this.options.hooks.setExternalBot?.(botId, false)
+    await this.fallbackLocalBot(localRecord)
     throw new Error(toErrorMessage(lastError || 'No se pudo asignar el sub bot.'))
   }
 
   async stopBot(botId: string): Promise<boolean> {
     const id = normalizeBotId(botId)
+    return this.enqueueBotAssign(id, () => this.stopBotInternal(id))
+  }
+
+  private async stopBotInternal(id: string): Promise<boolean> {
     const assignment = multiServerStore.getAssignment(id)
     if (!assignment) return false
-    const runtime = this.runtimes.get(assignment.nodeId)
-    if (runtime && (runtime.status === 'online' || runtime.status === 'draining')) {
-      try {
-        const response = await this.agentRequest(
-          runtime.config,
-          'POST',
-          `/bots/${encodeURIComponent(id)}/stop`
-        )
-        if (response.state) this.applyState(runtime, response.state)
-      } catch {
-      }
-    }
+    this.pendingAssignments.delete(id)
+    this.localStopped.delete(id)
+    await this.exportAssignmentSession(assignment)
+    await this.stopRemoteAssignment(assignment)
     multiServerStore.removeAssignment(id)
+    await this.options.hooks.setExternalBot?.(id, false)
+    await this.options.hooks.disableLocalBot?.(id)
     return true
   }
 
   async restartBot(botId: string): Promise<boolean> {
     const id = normalizeBotId(botId)
-    const assignment = multiServerStore.getAssignment(id)
-    if (!assignment) throw new Error('El sub bot no tiene una asignación.')
-    const runtime = this.runtimes.get(assignment.nodeId)
-    if (!runtime) throw new Error('El servidor del sub bot no existe.')
-    const response = await this.agentRequest(
-      runtime.config,
-      'POST',
-      `/bots/${encodeURIComponent(id)}/restart`
-    )
-    if (response.state) this.applyState(runtime, response.state)
-    return true
+    return this.enqueueBotAssign(id, async () => {
+      const assignment = multiServerStore.getAssignment(id)
+      if (!assignment) throw new Error('El sub bot no tiene una asignación.')
+      const runtime = this.runtimes.get(assignment.nodeId)
+      if (!runtime) throw new Error('El servidor del sub bot no existe.')
+      const response = await this.agentRequest(
+        runtime.config,
+        'POST',
+        `/bots/${encodeURIComponent(id)}/restart`
+      )
+      if (response.state) this.applyState(runtime, response.state)
+      return true
+    })
   }
 
   async moveBot(botId: string, target: string): Promise<boolean> {
@@ -691,24 +1096,35 @@ export class MultiServerController {
     try {
       candidates = await this.chooseCandidates(
         'No hay otro servidor disponible para mover el sub bot.',
-        nodeId
+        nodeId,
+        true
       )
     } catch {
+      if (
+        !nodeId &&
+        (!current || current.status === 'offline' || current.status === 'error')
+      ) {
+        multiServerStore.removeAssignment(assignment.botId)
+        await this.options.hooks.setExternalBot?.(assignment.botId, false)
+        await this.options.hooks.startLocalBot?.(assignment.botId)
+      }
       return false
     }
     const target = candidates.find(runtime => runtime.config.id !== assignment.nodeId)
     if (!target) return false
-    if (current && (current.status === 'online' || current.status === 'draining')) {
-      try {
-        const response = await this.agentRequest(
-          current.config,
-          'POST',
-          `/bots/${encodeURIComponent(assignment.botId)}/stop`
-        )
-        if (response.state) this.applyState(current, response.state)
-      } catch {
-      }
+
+    const record = await subBotStore.get(assignment.botId).catch(() => null)
+    if (!record?.enabled) {
+      await this.exportAssignmentSession(assignment)
+      await this.stopRemoteAssignment(assignment)
+      multiServerStore.removeAssignment(assignment.botId)
+      this.localStopped.delete(assignment.botId)
+      await this.options.hooks.setExternalBot?.(assignment.botId, false)
+      return false
     }
+    const exported = await this.exportAssignmentSession(assignment)
+    if (!exported && (current?.status === 'online' || current?.status === 'draining')) return false
+    await this.stopRemoteAssignment(assignment)
     multiServerStore.removeAssignment(assignment.botId)
     try {
       await this.assignBot({
@@ -718,16 +1134,7 @@ export class MultiServerController {
         nodeId: target.config.id,
       })
       return true
-    } catch (error) {
-      if (current) {
-        multiServerStore.saveAssignment({
-          ...assignment,
-          status: 'error',
-          updatedAt: new Date().toISOString(),
-          movedAt: new Date().toISOString(),
-          lastError: toErrorMessage(error),
-        })
-      }
+    } catch {
       return false
     }
   }
@@ -763,6 +1170,42 @@ export class MultiServerController {
         }
       }
     }
+
+    const online = [...this.runtimes.values()].filter(
+      runtime =>
+        runtime.config.enabled &&
+        runtime.status === 'online' &&
+        runtime.state &&
+        !runtime.state.drain
+    )
+    if (online.length < 2) return moved
+
+    for (const assignment of multiServerStore.assignments()) {
+      if (!force && this.coolingDown(assignment)) continue
+      const current = this.runtimes.get(assignment.nodeId)
+      if (!current || current.status !== 'online' || !current.state) continue
+      const currentScore = nodeScore(current.state, current.config)
+      const currentBots = multiServerStore.findAssignmentByNode(current.config.id).length
+      const overloaded = nodeIsOverloaded(current.state, current.config)
+      if (currentBots <= 1 && !overloaded) continue
+
+      let best: NodeRuntime | null = null
+      let bestScore = currentScore + this.options.rebalanceThreshold
+      for (const runtime of online) {
+        if (runtime.config.id === current.config.id) continue
+        if (!nodeHasCapacity(runtime.state, runtime.config)) continue
+        const score = nodeScore(runtime.state, runtime.config)
+        if (score >= bestScore) {
+          best = runtime
+          bestScore = score
+        }
+      }
+      if (!best) continue
+      if (await this.relocate(assignment, best.config.id, force)) {
+        moved += 1
+        if (!force) break
+      }
+    }
     return moved
   }
 
@@ -779,6 +1222,7 @@ export class MultiServerController {
         bots: runtime.state?.bots || [],
         assignments,
         score: runtime.state ? nodeScore(runtime.state, runtime.config) : null,
+        realBots: Boolean(runtime.state?.realBots),
       }
     })
     nodes.sort((left, right) => left.name.localeCompare(right.name))
@@ -788,6 +1232,20 @@ export class MultiServerController {
       nodes,
       assignments: multiServerStore.assignments(),
     }
+  }
+
+  isRemoteRunning(botId: string): boolean {
+    const assignment = multiServerStore.getAssignment(normalizeBotId(botId))
+    if (!assignment) return false
+    const runtime = this.runtimes.get(assignment.nodeId)
+    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
+    return Boolean(
+      runtime.state?.bots.some(
+        bot =>
+          bot.botId === assignment.botId &&
+          (bot.status === 'running' || bot.status === 'starting')
+      )
+    )
   }
 
   async waitForOnline(timeoutMs = 5_000): Promise<boolean> {

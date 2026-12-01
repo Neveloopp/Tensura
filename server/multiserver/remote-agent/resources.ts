@@ -23,6 +23,64 @@ async function cgroupCpuUsage(): Promise<number | null> {
   return null
 }
 
+async function cgroupCpuCores(fallback: number): Promise<number> {
+  try {
+    const text = await fs.promises.readFile('/sys/fs/cgroup/cpu.max', 'utf8')
+    const [quotaRaw, periodRaw] = text.trim().split(/\s+/)
+    if (quotaRaw !== 'max') {
+      const quota = Number(quotaRaw)
+      const period = Number(periodRaw || 100_000)
+      if (Number.isFinite(quota) && quota > 0 && Number.isFinite(period) && period > 0) {
+        return Math.max(0.05, quota / period)
+      }
+    }
+  } catch {
+  }
+  try {
+    const [quotaText, periodText] = await Promise.all([
+      fs.promises.readFile('/sys/fs/cgroup/cpu/cpu.cfs_quota_us', 'utf8'),
+      fs.promises.readFile('/sys/fs/cgroup/cpu/cpu.cfs_period_us', 'utf8'),
+    ])
+    const quota = Number(quotaText.trim())
+    const period = Number(periodText.trim() || 100_000)
+    if (Number.isFinite(quota) && quota > 0 && Number.isFinite(period) && period > 0) {
+      return Math.max(0.05, quota / period)
+    }
+  } catch {
+  }
+  return fallback
+}
+
+async function cgroupMemory(): Promise<{ total: number; free: number } | null> {
+  const readPair = async (limitFile: string, usageFile: string) => {
+    try {
+      const [limitText, usageText] = await Promise.all([
+        fs.promises.readFile(limitFile, 'utf8'),
+        fs.promises.readFile(usageFile, 'utf8'),
+      ])
+      const trimmed = limitText.trim()
+      if (!trimmed || trimmed === 'max') return null
+      const total = Number(trimmed)
+      const usage = Number(usageText.trim())
+      if (
+        Number.isFinite(total) &&
+        total > 0 &&
+        total < 1e15 &&
+        Number.isFinite(usage) &&
+        usage >= 0
+      ) {
+        return { total, free: Math.max(0, total - usage) }
+      }
+    } catch {
+    }
+    return null
+  }
+  return (
+    (await readPair('/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory.current')) ||
+    (await readPair('/sys/fs/cgroup/memory/memory.limit_in_bytes', '/sys/fs/cgroup/memory/memory.usage_in_bytes'))
+  )
+}
+
 async function diskInfo(root: string) {
   try {
     const stats = await fs.promises.statfs(root)
@@ -37,22 +95,28 @@ async function diskInfo(root: string) {
 
 export async function collectMetrics(): Promise<NodeMetrics> {
   const cpus = os.cpus()
-  const cores = Math.max(1, cpus.length)
+  const hostCores = Math.max(1, cpus.length)
   const load = os.loadavg()
-  const memTotal = os.totalmem()
-  const memFree = os.freemem()
+  const memory = await cgroupMemory()
+  const memTotal = memory?.total || os.totalmem()
+  const memFree = memory?.free ?? os.freemem()
   const memUsed = Math.max(0, memTotal - memFree)
   const disk = await diskInfo('/')
   const diskUsed = Math.max(0, disk.total - disk.free)
   const now = Date.now()
   const cgroupUsage = await cgroupCpuUsage()
-  let cpuLoadPerCore = load[0] / cores
+  const effectiveCores = await cgroupCpuCores(hostCores)
+  let cpuLoadPerCore = load[0] / effectiveCores
 
   if (cgroupUsage !== null) {
     if (lastCpuSample && now > lastCpuSample.at) {
       const elapsedMs = now - lastCpuSample.at
       const delta = Math.max(0, cgroupUsage - lastCpuSample.usage)
-      cpuLoadPerCore = delta / (elapsedMs * 1_000 * cores)
+      const cgroupCores = await cgroupCpuCores(hostCores)
+      cpuLoadPerCore = delta / (elapsedMs * 1_000 * cgroupCores)
+      if (!Number.isFinite(cpuLoadPerCore) || cpuLoadPerCore > cgroupCores * 1.5) {
+        cpuLoadPerCore = load[0] / effectiveCores
+      }
     } else {
       cpuLoadPerCore = 0
     }
@@ -62,7 +126,7 @@ export async function collectMetrics(): Promise<NodeMetrics> {
   }
 
   return {
-    cpuCores: cores,
+    cpuCores: hostCores,
     load1: Number(load[0].toFixed(3)),
     load5: Number(load[1].toFixed(3)),
     load15: Number(load[2].toFixed(3)),

@@ -1,4 +1,5 @@
 import { getMultiServerController } from '../../server/multiserver/service.ts'
+import { subBotStore } from '../../core/subbots/store.ts'
 import { formatBytes } from '../../core/utils.ts'
 
 function short(value: unknown, max = 90) {
@@ -62,7 +63,9 @@ export default {
       for (const node of snapshot.nodes) {
         const metrics = node.metrics
         lines.push(`│ ➛ ${node.name} [${node.status}]`)
-        lines.push(`│   ${node.host}:${node.port} · ${node.bots.length}/${node.maxBots} bots`)
+        lines.push(
+          `│   ${node.host}:${node.port} · ${node.bots.length}/${node.maxBots} bots · ${node.realBots ? 'real' : 'simulado'}`
+        )
         if (metrics) {
           lines.push(
             `│   RAM libre ${formatBytes(metrics.memFree)} · CPU ${metrics.cpuPercent.toFixed(1)}%`
@@ -78,13 +81,25 @@ export default {
 
       lines.push('│')
       if (!snapshot.assignments.length) {
-        lines.push('│ Sin sub bots asignados.')
+        lines.push('│ Sin sub bots asignados a servidores remotos.')
       } else {
         lines.push('│ Asignaciones:')
         for (const assignment of snapshot.assignments) {
           const nodeName = names.get(assignment.nodeId) || assignment.nodeId
           lines.push(`│ ➛ ${assignment.botId} → ${nodeName} [${assignment.status}]`)
         }
+      }
+
+      try {
+        const assigned = new Set(snapshot.assignments.map(item => item.botId))
+        const records = await subBotStore.list()
+        const local = records.filter(record => record.enabled && !assigned.has(record.botId))
+        if (local.length) {
+          lines.push('│')
+          lines.push('│ En el servidor principal (local):')
+          for (const record of local) lines.push(`│ ➛ ${record.botId} → local`)
+        }
+      } catch {
       }
 
       lines.push('╰────────────')

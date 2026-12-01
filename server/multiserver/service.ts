@@ -1,20 +1,27 @@
-import { MultiServerController } from './controller.ts'
+import { MultiServerController, type ControllerHooks } from './controller.ts'
 
 let controller: MultiServerController | null = null
 let starting: Promise<MultiServerController> | null = null
 
-export async function getMultiServerController(): Promise<MultiServerController> {
-  if (controller) return controller
+export async function getMultiServerController(
+  hooks?: ControllerHooks
+): Promise<MultiServerController> {
+  if (controller) {
+    if (hooks) controller.setHooks(hooks)
+    return controller
+  }
   if (!starting) {
     starting = (async () => {
-      const instance = new MultiServerController()
+      const instance = new MultiServerController({ hooks })
       await instance.start()
       controller = instance
       return instance
     })()
   }
   try {
-    return await starting
+    const instance = await starting
+    if (hooks) instance.setHooks(hooks)
+    return instance
   } catch (error) {
     starting = null
     controller = null

@@ -7,9 +7,42 @@ export const DEFAULT_MAX_BOTS = 10
 export const DEFAULT_RESERVE_MEM_MB = 512
 export const DEFAULT_MAX_LOAD_PER_CORE = 1.2
 export const DEFAULT_AGENT_PORT = 4100
+export const DEFAULT_SESSION_MAX_BYTES = 32 * 1024 * 1024
+export const DEFAULT_SESSION_MAX_FILES = 2_000
+export const SUBBOT_FATAL_EXIT_CODE = 42
 
 export type NodeRuntimeStatus = 'connecting' | 'online' | 'offline' | 'draining' | 'error'
 export type BotRuntimeStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'exited' | 'error'
+
+export type AgentSubBotRecord = {
+  botId: string
+  name: string
+  phone: string
+  sessionId: string
+  managerPhone: string
+  ownerAccountId: string
+  enabled: boolean
+  createdAt: string
+  lastStartedAt: string | null
+  lastStoppedAt: string | null
+  lastError: string | null
+}
+
+export type SessionFile = {
+  path: string
+  data: string
+  mode?: number
+}
+
+export type SessionBundle = {
+  sessionId: string
+  files: SessionFile[]
+}
+
+export type AgentSessionExport = {
+  record: AgentSubBotRecord | null
+  session: SessionBundle | null
+}
 
 export type NodeMetrics = {
   cpuCores: number
@@ -39,6 +72,7 @@ export type BotRuntime = {
   restarts: number
   exitCode: number | null
   lastError: string | null
+  sessionId?: string | null
 }
 
 export type AgentState = {
@@ -55,6 +89,7 @@ export type AgentState = {
   maxBots: number
   reserveMemMb: number
   maxLoadPerCore: number
+  realBots: boolean
   metrics: NodeMetrics
   bots: BotRuntime[]
 }
@@ -94,6 +129,7 @@ export type NodeView = Omit<NodeConfig, 'token'> & {
   bots: BotRuntime[]
   assignments: number
   score: number | null
+  realBots: boolean
 }
 
 export type ControllerSnapshot = {
@@ -126,12 +162,16 @@ export type AssignBotInput = {
   name?: string
   env?: Record<string, string>
   nodeId?: string
+  record?: AgentSubBotRecord
+  session?: SessionBundle
 }
 
 export type AgentAssignInput = {
   botId: string
   name?: string
   env?: Record<string, string>
+  record?: AgentSubBotRecord
+  session?: SessionBundle
 }
 
 export type WsAgentMessage =
@@ -215,6 +255,77 @@ export function normalizeBotId(value: unknown): string {
   const botId = String(value || '').trim()
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(botId)) throw new Error('ID de sub bot inválido.')
   return botId
+}
+
+export function normalizeSessionId(value: unknown): string {
+  const sessionId = String(value || '').trim()
+  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(sessionId)) throw new Error('ID de sesión inválido.')
+  return sessionId
+}
+
+function text(value: unknown, max = 160): string {
+  return String(value ?? '').trim().slice(0, max)
+}
+
+function optionalDate(value: unknown): string | null {
+  const raw = String(value || '').trim()
+  if (!raw) return null
+  const date = new Date(raw)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+export function normalizeAgentRecord(value: unknown): AgentSubBotRecord | null {
+  try {
+    const input = value as Partial<AgentSubBotRecord>
+    const botId = normalizeBotId(input?.botId)
+    return {
+      botId,
+      name: text(input?.name, 80) || botId,
+      phone: String(input?.phone || botId).replace(/\D/g, '').slice(0, 15) || botId,
+      sessionId: normalizeSessionId(input?.sessionId),
+      managerPhone: String(input?.managerPhone || '').replace(/\D/g, '').slice(0, 15),
+      ownerAccountId: text(input?.ownerAccountId, 80),
+      enabled: input?.enabled !== false,
+      createdAt: optionalDate(input?.createdAt) || new Date().toISOString(),
+      lastStartedAt: optionalDate(input?.lastStartedAt),
+      lastStoppedAt: optionalDate(input?.lastStoppedAt),
+      lastError: input?.lastError ? text(input.lastError, 500) : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function normalizeSessionBundle(
+  value: unknown,
+  expectedSessionId?: string
+): SessionBundle | null {
+  if (!value || typeof value !== 'object') return null
+  const input = value as Partial<SessionBundle>
+  let sessionId: string
+  try {
+    sessionId = normalizeSessionId(input.sessionId)
+  } catch {
+    return null
+  }
+  if (expectedSessionId && sessionId !== expectedSessionId) return null
+  if (!Array.isArray(input.files)) return { sessionId, files: [] }
+  if (input.files.length > DEFAULT_SESSION_MAX_FILES) return null
+  const files: SessionFile[] = []
+  for (const raw of input.files) {
+    if (!raw || typeof raw !== 'object') continue
+    const file = raw as Partial<SessionFile>
+    const relative = String(file.path || '').replace(/\\/g, '/').trim()
+    if (!relative || relative.length > 300 || relative.startsWith('/')) continue
+    if (relative.split('/').some(part => !part || part === '.' || part === '..')) continue
+    if (typeof file.data !== 'string' || !file.data) continue
+    files.push({
+      path: relative,
+      data: file.data,
+      mode: Number.isInteger(file.mode) ? Number(file.mode) & 0o777 : 0o600,
+    })
+  }
+  return { sessionId, files }
 }
 
 export function normalizeEnv(value: unknown): Record<string, string> {

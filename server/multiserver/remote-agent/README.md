@@ -1,79 +1,47 @@
 # Tensura Multi-Server · Agente remoto
 
-Paquete autónomo para ejecutar el **agente** de Tensura Multi-Server en otro servidor. Copia esta carpeta completa al servidor remoto; no necesita el resto del repositorio para funcionar con el worker de prueba.
+Agente HTTP/WebSocket de Tensura Multi-Server. Reporta CPU/RAM/carga, recibe asignaciones y levanta el worker de cada sub bot en el nodo remoto.
 
 ```text
 Servidor principal                 Servidor remoto
   controller.ts                      remote-agent/
     WebSocket + HTTP + token  --->     agent.ts
-                                       worker.ts
+                                       subbot-worker.ts (bots reales)
+                                       worker.ts (simulación)
 ```
 
-## Copiar al servidor remoto
+## Simulación
 
-Copia la carpeta `remote-agent` completa, por ejemplo:
+Copia la carpeta `remote-agent` completa al servidor remoto; no necesita el resto del repositorio:
 
 ```bash
 scp -r remote-agent usuario@203.0.113.10:/opt/tensura-agent
-```
-
-Dentro del servidor remoto:
-
-```bash
 cd /opt/tensura-agent
 npm install
 cp .env.example .env
+npm start -- --host 0.0.0.0 --port 4100 --name node-1
 ```
 
-Edita `.env` o pasa las opciones por línea de comandos. Si no defines `MULTISERVER_TOKEN`, el agente genera uno y lo guarda en `database/multiserver-agent.json` con permisos `600`.
-
-## Iniciar
-
-```bash
-npm start -- \
-  --host 0.0.0.0 \
-  --port 4100 \
-  --name node-1 \
-  --max-bots 10 \
-  --reserve-mem-mb 512 \
-  --max-load-per-core 1.2
-```
-
-El agente imprime el `nodeId`, el token y el puerto. Abre ese puerto TCP en el firewall y en la asignación de Pterodactyl. En el servidor principal agrégalo con:
-
-```text
-#addserver <ip> <puerto> <token> [nombre]
-```
-
-o desde el CLI del controlador:
-
-```bash
-npm run ms:controller -- --add 203.0.113.10:4100 --token TOKEN --name node-1
-```
-
-## Worker
-
-Por defecto se ejecuta `worker.ts`, un proceso de prueba que no conecta WhatsApp. Sirve para validar el reparto, los heartbeats y las métricas.
-
-Para usar un comando propio:
-
-```bash
-MULTISERVER_WORKER_COMMAND="node mi-worker.js" npm start
-```
-
-El agente agrega `MULTISERVER_BOT_ID`, `MULTISERVER_BOT_NAME`, `MULTISERVER_NODE_ID` y `MULTISERVER_NODE_NAME` al entorno del worker.
+Sin `MULTISERVER_BOT_ROOT` el agente usa `worker.ts` y reporta `realBots=false`.
 
 ## Sub bots reales
 
-Este paquete no incluye el bot completo ni las sesiones de WhatsApp. Si el servidor remoto tiene una copia de Tensura con `core/subbots/manager.ts`, `database/subbots.json` y `Sessions/SubBots/`, puedes usar:
+El nodo remoto necesita una copia completa de Tensura con dependencias instaladas. El agente ejecuta `subbot-worker.ts` automáticamente cuando `MULTISERVER_BOT_ROOT` contiene `core/subbots/manager.ts`:
 
 ```bash
+cd /opt/tensura
+npm install
 MULTISERVER_BOT_ROOT=/opt/tensura \
-MULTISERVER_WORKER_COMMAND="node --import tsx subbot-worker.ts" \
-npm start
+MULTISERVER_TOKEN=TOKEN \
+node --import tsx server/multiserver/remote-agent/agent.ts \
+  --host 0.0.0.0 \
+  --port 4100 \
+  --name node-1
 ```
 
-`subbot-worker.ts` carga el manager desde `MULTISERVER_BOT_ROOT` y arranca el sub bot indicado. No hay sincronización automática de sesiones ni de la base entre servidores; varios procesos escribiendo el mismo `subbots.json` pueden pisarse.
+El controlador envía el registro y la sesión por HTTP; el agente los escribe en `database/multiserver-bots/<botId>.json` y `Sessions/SubBots/<sessionId>`. No copies sesiones ni bases entre nodos a mano: el controlador sincroniza al asignar o mover.
+
+Si no defines `MULTISERVER_TOKEN`, el agente genera uno y lo guarda en `database/multiserver-agent.json` con permisos `600`. Usa un token distinto por servidor.
 
 ## Variables de entorno
 
@@ -88,16 +56,23 @@ MULTISERVER_RESERVE_MEM_MB=512
 MULTISERVER_MAX_LOAD_PER_CORE=1.2
 MULTISERVER_HEARTBEAT_MS=5000
 MULTISERVER_WORKER_COMMAND=
-MULTISERVER_WORKER=worker.ts
+MULTISERVER_WORKER=
 MULTISERVER_AGENT_STORE=database/multiserver-agent.json
 MULTISERVER_BOT_ROOT=
+MULTISERVER_SESSION_DIR=Sessions/SubBots
+MULTISERVER_DATA_ROOT=database/multiserver-bots
+MULTISERVER_SESSION_MAX_MB=32
+MULTISERVER_SESSION_MAX_FILES=2000
+SUBBOT_SUPERVISOR_ENABLED=0
 ```
+
+`MULTISERVER_WORKER_COMMAND` es un override total por comando. `MULTISERVER_WORKER` vacío activa la selección automática; rellénalo solo para forzar un worker concreto.
 
 ## Seguridad
 
 - Todas las rutas HTTP y el WebSocket exigen token.
 - Usa un token distinto por servidor y rótalo si se filtra.
-- El agente escucha HTTP normal; para Internet usa VPN, firewall o un proxy inverso con TLS.
+- El agente escucha HTTP normal; para Internet usa VPN, firewall o un proxy inverso con TLS. Nunca expongas HTTP sin TLS.
 - No subas `database/multiserver-agent.json` a Git: contiene el token.
 - El controlador principal debe usar `--secure` si el proxy termina TLS.
 
@@ -106,9 +81,10 @@ MULTISERVER_BOT_ROOT=
 Todas las rutas requieren `Authorization: Bearer <token>`:
 
 - `GET /health`
-- `GET /state`
-- `POST /assign`
+- `GET /state` (incluye `realBots` y el estado de cada bot)
+- `POST /assign` con `{ "botId": "...", "name": "...", "env": {}, "record": {}, "session": {} }`
 - `GET /bots/:botId`
+- `GET /bots/:botId/session` (registro y bundle de sesión)
 - `POST /bots/:botId/stop`
 - `POST /bots/:botId/restart`
 - `POST /drain`

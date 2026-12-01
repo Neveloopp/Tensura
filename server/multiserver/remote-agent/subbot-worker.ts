@@ -1,29 +1,61 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { SUBBOT_FATAL_EXIT_CODE } from './protocol.ts'
 
 const botRoot = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
+const botId = String(process.env.MULTISERVER_BOT_ID || '').trim()
 const managerPath = path.join(botRoot, 'core', 'subbots', 'manager.ts')
+
+process.env.MULTISERVER_BOT_ROOT = botRoot
+process.env.SUBBOT_SUPERVISOR_ENABLED = '0'
+if (!process.env.SUBBOT_SESSION_DIR) {
+  process.env.SUBBOT_SESSION_DIR = path.join(botRoot, 'Sessions', 'SubBots')
+}
+if (!process.env.SUBBOT_DATA_FILE) {
+  process.env.SUBBOT_DATA_FILE = path.join(
+    botRoot,
+    'database',
+    'multiserver-bots',
+    `${botId || 'unknown'}.json`
+  )
+}
+process.chdir(botRoot)
+
 const { subBotManager } = await import(pathToFileURL(managerPath).href)
 
-const botId = String(process.env.MULTISERVER_BOT_ID || '').trim()
+let healthTimer: NodeJS.Timeout | null = null
 
 async function main() {
   if (!botId) throw new Error('Falta MULTISERVER_BOT_ID.')
   await subBotManager.init()
   const bot = await subBotManager.startBot(botId)
   if (!bot) throw new Error('No se pudo iniciar el sub bot.')
-  console.log(`[subbot-worker] ${bot.name} (${bot.botId}) iniciado.`)
+  console.log(`[subbot-worker] ${bot.name} (${bot.botId}) iniciado en ${botRoot}.`)
+  healthTimer = setInterval(() => {
+    void subBotManager
+      .snapshot()
+      .then(snapshot => {
+        const current = snapshot.bots.find(item => item.botId === botId)
+        if (!current || !current.enabled || current.status === 'error') {
+          return shutdown(SUBBOT_FATAL_EXIT_CODE)
+        }
+      })
+      .catch(() => undefined)
+  }, 5_000)
+  healthTimer.unref?.()
 }
 
 let stopping = false
 const keepAlive = setInterval(() => undefined, 60_000)
 
-const shutdown = async () => {
+const shutdown = async (code = 0) => {
   if (stopping) return
   stopping = true
   clearInterval(keepAlive)
+  if (healthTimer) clearInterval(healthTimer)
+  healthTimer = null
   await subBotManager.shutdown().catch(() => undefined)
-  process.exit(0)
+  process.exit(code)
 }
 
 process.once('SIGINT', () => void shutdown())

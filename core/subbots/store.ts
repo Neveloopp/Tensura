@@ -168,6 +168,17 @@ class SubBotStore {
     })
   }
 
+  async upsert(input: SubBotRecord): Promise<SubBotRecord> {
+    return this.mutate(data => {
+      const record = normalizeRecord(input)
+      if (!record) throw new Error('Los datos del sub bot no son válidos.')
+      const index = data.bots.findIndex(item => item.botId === record.botId)
+      if (index >= 0) data.bots[index] = record
+      else data.bots.push(record)
+      return clone(record)
+    })
+  }
+
   async replaceSession(
     botId: string,
     patch: {

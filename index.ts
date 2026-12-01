@@ -37,6 +37,7 @@ import { subBotManager } from './core/subbots/manager.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
 import { startSubBotWebServer } from './core/web/server.ts'
 import { getMultiServerController, stopMultiServerController } from './server/multiserver/service.ts'
+import { multiServerStore } from './server/multiserver/store.ts'
 import { invalidateGroupMeta, normalizeJid } from './core/utils.ts'
 import { installConsoleFilter } from './core/system/consoleFilter.ts'
 
@@ -419,17 +420,45 @@ installConsoleFilter()
 
   try {
     await subBotManager.init()
+    subBotManager.pauseSupervisor()
     ;(global as any).subbotManager = subBotManager
-    void subBotManager.startAll()
   } catch (error: any) {
     console.log(chalk.red('[subbots] No se pudo iniciar:'), error?.message || error)
   }
 
-  void getMultiServerController()
-    .then(() => console.log(chalk.cyan('[multiserver] controlador activo.')))
-    .catch((error: any) =>
-      console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
+  for (const assignment of multiServerStore.assignments()) {
+    subBotManager.setExternalBot(assignment.botId, true)
+  }
+  const localStart = subBotManager
+    .startAll(
+      record =>
+        subBotManager.isExternalBot(record.botId) ||
+        Boolean(multiServerStore.getAssignment(record.botId))
     )
+    .catch((error: any) => {
+      console.log(chalk.red('[subbots] No se pudo iniciar:'), error?.message || error)
+    })
+
+  let controller: Awaited<ReturnType<typeof getMultiServerController>> | null = null
+  try {
+    controller = await getMultiServerController({
+      setExternalBot: (botId, external) => subBotManager.setExternalBot(botId, external),
+      stopLocalBot: botId => subBotManager.stopLocalBot(botId).then(() => undefined),
+      startLocalBot: botId => subBotManager.startBot(botId).then(() => undefined),
+      disableLocalBot: botId => subBotManager.stopBot(botId).then(() => undefined),
+    })
+    const imported = await controller.reconcileExistingBots()
+    console.log(
+      chalk.cyan(
+        `[multiserver] controlador activo${imported ? ` · ${imported} sub bot(s) movidos` : ''}.`
+      )
+    )
+  } catch (error: any) {
+    console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
+  } finally {
+    await localStart
+    subBotManager.resumeSupervisor()
+  }
 
   if (/^(1|true|yes|on)$/i.test(String(process.env.SUBBOT_WEB_ENABLED || ''))) {
     const rawPort = Number(process.env.SUBBOT_WEB_PORT || 3000)

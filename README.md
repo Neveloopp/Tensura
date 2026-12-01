@@ -147,6 +147,7 @@ Edita `settings.ts` o crea `.env`:
 | `SUBBOT_FOLLOW_CHANNEL` | Canal que siguen los sub bots al vincularse | `120363414217688890@newsletter` |
 | `SUBBOT_PAIRING_TTL_MS` | Vigencia de una vinculación (ms) | `180000` |
 | `SUBBOT_SUPERVISOR_MS` | Revisión de sub bots (ms) | `30000` |
+| `SUBBOT_SUPERVISOR_ENABLED` | Supervisor local de sub bots (`0` lo desactiva) | `1` |
 | `SUBBOT_WEB_ENABLED` | Enciende el panel (`1`) o lo apaga (`0`) | `0` |
 | `SUBBOT_WEB_HOST` | Interfaz del panel | `0.0.0.0` |
 | `SUBBOT_WEB_PORT` | Puerto del panel | `3000` |
@@ -214,7 +215,7 @@ El menú se genera solo con los archivos de `cmds/`. Los nombres principales son
 - `sync` — `status`, `pull`, `push [mensaje]`, `reload` o `restart`. Sin git descarga el ZIP del repo, copia los archivos cambiados y elimina los que ya no existen en GitHub.
 - `bots` — muestra cuántos sub bots están conectados y cuántos están registrados.
 - `addserver` — agrega un servidor remoto al sistema multi-servidor: `#addserver <ip> <puerto> <token> [nombre]`. Solo Creador; borra el mensaje después de usarlo.
-- `sv` — muestra el estado de todos los servidores multi-servidor, sus recursos y las asignaciones. Solo Creador.
+- `sv` — muestra el estado de todos los servidores multi-servidor, sus recursos y asignaciones; cada nodo indica real/simulado y también lista los sub bots locales. Solo Creador.
 - `antiprivado` — `on` u `off` bloquea los mensajes privados de otras personas. Se guarda por bot y el Creador siempre puede seguir usando el bot en privado.
 - `e` / `eval` — evalúa código JavaScript en el contexto del bot y devuelve el resultado tal cual. Solo Creador.
 - `r` — evalúa una expresión JavaScript y devuelve el resultado tal cual. Solo Creador.
@@ -253,30 +254,32 @@ Con el panel activo, cualquier persona puede abrir `http://IP-DEL-HOST:3000`, cr
 
 `server/multiserver/` permite repartir sub bots entre varios servidores tipo Pterodactyl. El servidor principal ejecuta el controlador y cada servidor remoto ejecuta un agente con token propio; el agente reporta CPU/RAM/carga y levanta los workers que le asigna el controlador.
 
-El agente remoto es un paquete autónomo en `server/multiserver/remote-agent/`. Copia esa carpeta completa al otro servidor: incluye su propio `package.json`, `package-lock.json`, dependencias, worker de prueba y configuración. No copies `controller.ts` al servidor remoto.
+El agente remoto está en `server/multiserver/remote-agent/`. Para ejecutar **sub bots reales**, el nodo remoto necesita una copia completa del bot (`core/subbots/manager.ts`, dependencias y `npm install`) y `MULTISERVER_BOT_ROOT` apuntando a esa copia. El controlador sincroniza la sesión de WhatsApp como bundle base64 por HTTP en `Sessions/SubBots/<sessionId>` y el registro por bot en `database/multiserver-bots/<botId>.json`. Si no detecta el bot real, el agente usa el worker simulado y reporta `realBots=false`.
 
 ```bash
-# En cada servidor remoto
-cd remote-agent
+# Nodo remoto con copia completa del bot
 npm install
-npm start -- --host 0.0.0.0 --port 4100 --name node-1
+MULTISERVER_BOT_ROOT=/opt/tensura \
+MULTISERVER_TOKEN=... \
+node --import tsx server/multiserver/remote-agent/agent.ts --host 0.0.0.0 --port 4100 --name node-1
 
-# En el servidor principal
+# Servidor principal
 npm run ms:controller
 ```
+
+El paquete standalone `remote-agent` (`cd remote-agent && npm install && npm start`) solo sirve para simulación: no incluye el bot completo. Con `MULTISERVER_WORKER` vacío, el agente elige `subbot-worker.ts` cuando detecta el bot real, o `worker.ts` simulado cuando no; rellénalo únicamente para forzar un worker. `MULTISERVER_WORKER_COMMAND` sigue siendo un override total por comando.
 
 Desde WhatsApp, el Creador puede usar `#addserver <ip> <puerto> <token> [nombre]` y `#sv` para agregar servidores y ver el estado de todos. El controlador también arranca con el bot y mantiene los nodos en segundo plano.
 
 En la terminal, `npm run ms:controller` abre el CLI; `add` pide IP/host, puerto, token y nombre. Después puedes usar `list`, `assign <botId>`, `stop <botId>`, `move <botId> <nodo>`, `rebalance` o `drain <nodo>`. También acepta modo no interactivo con `--add`, `--list`, `--assign`, etc.
 
-- El token se exige en todas las peticiones HTTP y en el WebSocket.
-- El agente genera y guarda un token si no se le pasa uno; usa uno distinto por servidor.
-- El reparto filtra por RAM libre, carga por núcleo y máximo de sub bots; evita saturar nodos.
-- Si un nodo se cae o se drena, el controlador mueve sus sub bots a otro nodo con capacidad.
-- El worker por defecto es de prueba. Para usar sub bots reales, revisa `server/multiserver/remote-agent/README.md` y el adaptador `subbot-worker.ts`; cada nodo necesita el código, la base y las sesiones del sub bot.
-- No hay sincronización automática de sesiones ni de la base entre servidores todavía.
+- El token es obligatorio en todas las peticiones HTTP y en el WebSocket. Usa TLS/proxy inverso o una VPN; nunca expongas HTTP sin TLS a Internet.
+- El reparto filtra por RAM libre, carga por núcleo y máximo de sub bots; además rebalancea de forma proactiva si otro nodo mejora el score (`MULTISERVER_REBALANCE_THRESHOLD=0.2`).
+- `MULTISERVER_AUTO_IMPORT=1` (por defecto cuando hay hooks) importa los sub bots habilitados existentes y revisa cada `MULTISERVER_IMPORT_INTERVAL_MS=30000`.
+- Para evitar duplicados, el proceso principal pausa el supervisor, marca los bots como externos y no inicia el local si el remoto está corriendo; el controlador detiene huérfanos y para el local cuando el remoto arranca. El worker remoto corre con `SUBBOT_SUPERVISOR_ENABLED=0`.
+- La sesión sincronizada se limita a `MULTISERVER_SESSION_MAX_MB=32` y `MULTISERVER_SESSION_MAX_FILES=2000`; puedes cambiar `MULTISERVER_SESSION_DIR` y `MULTISERVER_DATA_ROOT`.
 
-La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md) y en [`server/multiserver/remote-agent/README.md`](server/multiserver/remote-agent/README.md).
+La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md).
 
 ## Actualización desde GitHub
 
