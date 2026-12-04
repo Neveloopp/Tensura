@@ -8,7 +8,8 @@ export const DEFAULT_RESERVE_MEM_MB = 512
 export const DEFAULT_MAX_LOAD_PER_CORE = 1.2
 export const DEFAULT_AGENT_PORT = 4100
 export const DEFAULT_SESSION_MAX_BYTES = 32 * 1024 * 1024
-export const DEFAULT_SESSION_MAX_FILES = 2_000
+export const DEFAULT_SESSION_MAX_FILES = 20_000
+export const MAX_SESSION_MAX_FILES = 100_000
 export const SUBBOT_FATAL_EXIT_CODE = 42
 
 export type NodeRuntimeStatus = 'connecting' | 'online' | 'offline' | 'draining' | 'error'
@@ -298,7 +299,8 @@ export function normalizeAgentRecord(value: unknown): AgentSubBotRecord | null {
 
 export function normalizeSessionBundle(
   value: unknown,
-  expectedSessionId?: string
+  expectedSessionId?: string,
+  maxFiles = DEFAULT_SESSION_MAX_FILES
 ): SessionBundle | null {
   if (!value || typeof value !== 'object') return null
   const input = value as Partial<SessionBundle>
@@ -310,7 +312,8 @@ export function normalizeSessionBundle(
   }
   if (expectedSessionId && sessionId !== expectedSessionId) return null
   if (!Array.isArray(input.files)) return { sessionId, files: [] }
-  if (input.files.length > DEFAULT_SESSION_MAX_FILES) return null
+  const limit = Math.max(1, Math.min(MAX_SESSION_MAX_FILES, Math.round(maxFiles)))
+  if (input.files.length > limit) return null
   const files: SessionFile[] = []
   for (const raw of input.files) {
     if (!raw || typeof raw !== 'object') continue

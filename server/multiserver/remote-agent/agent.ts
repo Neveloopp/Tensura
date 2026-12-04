@@ -4,7 +4,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { WebSocketServer } from 'ws'
 import { agentIdentityStore } from './store.ts'
 import { collectMetrics } from './resources.ts'
@@ -16,6 +16,7 @@ import {
   DEFAULT_RESERVE_MEM_MB,
   DEFAULT_SESSION_MAX_BYTES,
   DEFAULT_SESSION_MAX_FILES,
+  MAX_SESSION_MAX_FILES,
   MULTISERVER_VERSION,
   SUBBOT_FATAL_EXIT_CODE,
   normalizeAgentRecord,
@@ -83,8 +84,23 @@ const SESSION_MAX_BYTES = Math.round(
     1_000_000
 )
 const SESSION_MAX_FILES = Math.round(
-  toNumber(process.env.MULTISERVER_SESSION_MAX_FILES, DEFAULT_SESSION_MAX_FILES, 1, 10_000)
+  toNumber(
+    process.env.MULTISERVER_SESSION_MAX_FILES,
+    DEFAULT_SESSION_MAX_FILES,
+    1,
+    MAX_SESSION_MAX_FILES
+  )
 )
+const IGNORED_BOT_LOG = [
+  /Siguiendo canal /,
+  /Closing session:/,
+  /Opening session:/,
+  /Closing open session/,
+  /Removing old closed session/,
+  /Session already (closed|open)/,
+  /Decrypted message with closed session/,
+  /Duplicate PreKeyWhisperMessage/,
+]
 
 class HttpError extends Error {
   status: number
@@ -93,6 +109,33 @@ class HttpError extends Error {
     super(message)
     this.status = status
   }
+}
+
+function runCommand(
+  command: string,
+  args: string[],
+  cwd: string,
+  timeoutMs = 120_000
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      args,
+      {
+        cwd,
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(String(stderr || error.message || error).trim().slice(0, 500)))
+          return
+        }
+        resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') })
+      }
+    )
+  })
 }
 
 function json(res: http.ServerResponse, status: number, value: unknown) {
@@ -179,6 +222,7 @@ export class MultiServerAgent {
     memFree: Number.MAX_SAFE_INTEGER,
     loadPerCore: 0,
   }
+  private lastLog = new Map<string, { line: string; at: number }>()
   private assignQueue: Promise<unknown> = Promise.resolve()
 
   constructor(options: Partial<AgentOptions> = {}) {
@@ -282,9 +326,6 @@ export class MultiServerAgent {
     const walk = async (dir: string, prefix = '') => {
       const entries = await fs.promises.readdir(dir, { withFileTypes: true })
       for (const entry of entries) {
-        if (files.length >= SESSION_MAX_FILES) {
-          throw new HttpError(413, 'La sesión tiene demasiados archivos.')
-        }
         if (entry.isSymbolicLink()) continue
         const relative = prefix ? `${prefix}/${entry.name}` : entry.name
         const full = path.join(dir, entry.name)
@@ -293,6 +334,9 @@ export class MultiServerAgent {
           continue
         }
         if (!entry.isFile()) continue
+        if (files.length >= SESSION_MAX_FILES) {
+          throw new HttpError(413, 'La sesión tiene demasiados archivos.')
+        }
         const stat = await fs.promises.stat(full)
         if (total + stat.size > SESSION_MAX_BYTES) {
           throw new HttpError(413, 'La sesión del sub bot es demasiado grande.')
@@ -559,6 +603,10 @@ export class MultiServerAgent {
         return json(res, 200, { ok: true, state: await this.state() })
       }
 
+      if (method === 'POST' && url.pathname === '/sync') {
+        return json(res, 200, { ok: true, ...(await this.syncCode()) })
+      }
+
       if (method === 'POST' && url.pathname === '/assign') {
         const body = await readJson(req, Math.min(128 * 1024 * 1024, SESSION_MAX_BYTES * 2 + 8 * 1024 * 1024))
         const state = await this.enqueueAssign(() =>
@@ -618,6 +666,115 @@ export class MultiServerAgent {
     }
   }
 
+  async syncCode(): Promise<{
+    changed: string[]
+    restarted: number
+    errors: string[]
+    installError: string | null
+    agentRestartRequired: boolean
+    output: string
+    state: AgentState
+  }> {
+    return this.enqueueAssign(async () => {
+      if (!fs.existsSync(path.join(BOT_ROOT, '.git'))) {
+        throw new HttpError(409, 'El nodo no tiene un repositorio git para sincronizar.')
+      }
+      const before = (await runCommand('git', ['rev-parse', 'HEAD'], BOT_ROOT)).stdout.trim()
+      const pull = await runCommand('git', ['pull', '--ff-only'], BOT_ROOT, 180_000)
+      const after = (await runCommand('git', ['rev-parse', 'HEAD'], BOT_ROOT)).stdout.trim()
+      const changed =
+        before === after
+          ? []
+          : (await runCommand('git', ['diff', '--name-only', before, after], BOT_ROOT))
+              .stdout.split(/\r?\n/)
+              .map(file => file.trim())
+              .filter(Boolean)
+      const codeChanged = changed.some(
+        file =>
+          /\.(ts|js|mjs|cjs|json|sh)$/i.test(file) &&
+          !/^(Sessions|database|logs|tmp)\//.test(file)
+      )
+      const needsInstall = changed.some(file =>
+        /(^|\/)(package-lock\.json|package\.json|npm-shrinkwrap\.json)$/.test(file)
+      )
+      const agentRestartRequired = changed.some(
+        file =>
+          file === 'server/multiserver/remote-agent/agent.ts' ||
+          file === 'server/multiserver/remote-agent/protocol.ts' ||
+          file === 'start.sh' ||
+          /(^|\/)(package-lock\.json|package\.json)$/.test(file)
+      )
+      if (!codeChanged && !needsInstall) {
+        return {
+          changed,
+          restarted: 0,
+          errors: [],
+          installError: null,
+          agentRestartRequired,
+          output: String(pull.stdout || '').trim().slice(0, 500),
+          state: await this.state(),
+        }
+      }
+
+      const saved = [...this.bots.values()].map(bot => ({
+        input: {
+          botId: bot.input.botId,
+          name: bot.input.name,
+          env: { ...bot.input.env },
+        },
+        record: bot.record,
+      }))
+      for (const bot of saved) await this.stopBotUnlocked(bot.input.botId)
+
+      let installError: string | null = null
+      if (needsInstall) {
+        try {
+          await runCommand('npm', ['install', '--no-audit', '--no-fund'], BOT_ROOT, 600_000)
+        } catch (error) {
+          installError = toErrorMessage(error)
+        }
+      }
+
+      let restarted = 0
+      const errors: string[] = []
+      for (const bot of saved) {
+        try {
+          const record = bot.record || (await this.readRecord(bot.input.botId))
+          if (this.realBotRuntime() && !record) {
+            throw new Error('Falta el registro del sub bot para reiniciarlo.')
+          }
+          const input: AgentAssignInput = {
+            botId: bot.input.botId,
+            name: bot.input.name,
+            env: bot.input.env,
+            record: record || undefined,
+          }
+          await this.assign(input)
+          restarted += 1
+        } catch (error) {
+          errors.push(`${bot.input.botId}: ${toErrorMessage(error)}`)
+        }
+      }
+
+      console.log(
+        `[multiserver] sync: ${changed.length} archivo(s), ${restarted}/${saved.length} sub bot(s) reiniciados.`
+      )
+      return {
+        changed,
+        restarted,
+        errors,
+        installError,
+        agentRestartRequired,
+        output: [pull.stdout, pull.stderr]
+          .map(value => String(value || '').trim())
+          .filter(Boolean)
+          .join('\n')
+          .slice(0, 500),
+        state: await this.state(),
+      }
+    })
+  }
+
   async assign(input: AgentAssignInput): Promise<AgentState> {
     const botId = normalizeBotId(input.botId)
     const existing = this.bots.get(botId)
@@ -639,7 +796,7 @@ export class MultiServerAgent {
       throw new HttpError(409, 'El sub bot está deshabilitado.')
     }
     const session = input.session
-      ? normalizeSessionBundle(input.session, record?.sessionId)
+      ? normalizeSessionBundle(input.session, record?.sessionId, SESSION_MAX_FILES)
       : null
     if (input.session && !session) throw new HttpError(400, 'La sesión del sub bot no es válida.')
     if (session && !session.files.some(file => file.path === 'creds.json')) {
@@ -647,10 +804,11 @@ export class MultiServerAgent {
     }
     if (this.realBotRuntime()) {
       if (!record) throw new HttpError(409, 'Falta el registro del sub bot para ejecutarlo en este nodo.')
-      if (!session?.files.length) {
+      const hasSession = fs.existsSync(path.join(this.sessionDir(record.sessionId), 'creds.json'))
+      if (!session?.files.length && !hasSession) {
         throw new HttpError(409, 'Falta la sesión de WhatsApp del sub bot para ejecutarlo en este nodo.')
       }
-      await this.writeSessionBundle(session)
+      if (session?.files.length) await this.writeSessionBundle(session)
       await this.writeRecord(record)
     }
 
@@ -749,6 +907,11 @@ export class MultiServerAgent {
     const text = String(message || '').trim()
     if (!text) return
     for (const line of text.split(/\r?\n/).slice(-20)) {
+      if (!line || IGNORED_BOT_LOG.some(pattern => pattern.test(line))) continue
+      const now = Date.now()
+      const previous = this.lastLog.get(botId)
+      if (previous && previous.line === line && now - previous.at < 30_000) continue
+      this.lastLog.set(botId, { line, at: now })
       console.log(`[subbot:${botId}] ${line}`)
     }
   }
@@ -849,7 +1012,9 @@ export class MultiServerAgent {
       }
       if (this.realBotRuntime()) {
         if (!record) throw new HttpError(409, 'Falta el registro del sub bot para reiniciarlo.')
-        input.session = await this.readSessionBundle(record.sessionId)
+        if (!fs.existsSync(path.join(this.sessionDir(record.sessionId), 'creds.json'))) {
+          throw new HttpError(404, 'La sesión del sub bot no existe en este nodo.')
+        }
       }
       await this.stopBotUnlocked(id)
       await this.assign(input)

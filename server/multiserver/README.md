@@ -167,6 +167,8 @@ Todas las rutas requieren `Authorization: Bearer <token>`:
 
 El controlador envía la sesión como bundle base64 y el agente la escribe en `Sessions/SubBots/<sessionId>`. El registro por bot queda en `database/multiserver-bots/<botId>.json`; ambos se limitan con `MULTISERVER_SESSION_MAX_MB` y `MULTISERVER_SESSION_MAX_FILES`.
 
+`POST /sync` hace `git pull --ff-only` en el clon del nodo, instala dependencias si cambió `package.json` y reinicia sus sub bots. `#sync` del bot principal llama a ese endpoint en todos los nodos online. Los cambios en `agent.ts` o `protocol.ts` se aplican al reiniciar el proceso del agente.
+
 El agente envía `hello` y `state` cada `MULTISERVER_HEARTBEAT_MS` (5 s por defecto). El controlador considera un nodo caído si pasan más de `MULTISERVER_STALE_MS` (20 s por defecto).
 
 ## Reparto por recursos
@@ -203,7 +205,7 @@ El agente elige el worker automáticamente cuando `MULTISERVER_WORKER` está vac
 
 `MULTISERVER_WORKER` solo se rellena para forzar un worker concreto. `MULTISERVER_WORKER_COMMAND` es un override total por comando y tiene prioridad.
 
-Para sub bots reales, el nodo remoto necesita una copia completa del bot con `core/subbots/manager.ts` y dependencias (`npm install`). El controlador envía la sesión como bundle base64 por HTTP; el agente la escribe en `Sessions/SubBots/<sessionId>` y el registro en `database/multiserver-bots/<botId>.json`. Puedes cambiar las rutas con `MULTISERVER_SESSION_DIR` y `MULTISERVER_DATA_ROOT`, y los límites con `MULTISERVER_SESSION_MAX_MB=32` y `MULTISERVER_SESSION_MAX_FILES=2000`.
+Para sub bots reales, el nodo remoto necesita una copia completa del bot con `core/subbots/manager.ts` y dependencias (`npm install`). El controlador envía la sesión como bundle base64 por HTTP; el agente la escribe en `Sessions/SubBots/<sessionId>` y el registro en `database/multiserver-bots/<botId>.json`. Puedes cambiar las rutas con `MULTISERVER_SESSION_DIR` y `MULTISERVER_DATA_ROOT`, y los límites con `MULTISERVER_SESSION_MAX_MB=32` y `MULTISERVER_SESSION_MAX_FILES=20000`.
 
 ```bash
 # Nodo remoto con copia completa del bot
@@ -248,7 +250,7 @@ MULTISERVER_BOT_ROOT=
 MULTISERVER_SESSION_DIR=Sessions/SubBots
 MULTISERVER_DATA_ROOT=database/multiserver-bots
 MULTISERVER_SESSION_MAX_MB=32
-MULTISERVER_SESSION_MAX_FILES=2000
+MULTISERVER_SESSION_MAX_FILES=20000
 MULTISERVER_STORE=database/multiserver.json
 MULTISERVER_MAINTAIN_MS=10000
 MULTISERVER_STALE_MS=20000

@@ -429,16 +429,6 @@ installConsoleFilter()
   for (const assignment of multiServerStore.assignments()) {
     subBotManager.setExternalBot(assignment.botId, true)
   }
-  const localStart = subBotManager
-    .startAll(
-      record =>
-        subBotManager.isExternalBot(record.botId) ||
-        Boolean(multiServerStore.getAssignment(record.botId))
-    )
-    .catch((error: any) => {
-      console.log(chalk.red('[subbots] No se pudo iniciar:'), error?.message || error)
-    })
-
   let controller: Awaited<ReturnType<typeof getMultiServerController>> | null = null
   try {
     controller = await getMultiServerController({
@@ -455,10 +445,18 @@ installConsoleFilter()
     )
   } catch (error: any) {
     console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
-  } finally {
-    await localStart
-    subBotManager.resumeSupervisor()
   }
+
+  await subBotManager
+    .startAll(
+      record =>
+        subBotManager.isExternalBot(record.botId) ||
+        Boolean(multiServerStore.getAssignment(record.botId))
+    )
+    .catch((error: any) => {
+      console.log(chalk.red('[subbots] No se pudo iniciar:'), error?.message || error)
+    })
+  subBotManager.resumeSupervisor()
 
   if (/^(1|true|yes|on)$/i.test(String(process.env.SUBBOT_WEB_ENABLED || ''))) {
     const rawPort = Number(process.env.SUBBOT_WEB_PORT || 3000)

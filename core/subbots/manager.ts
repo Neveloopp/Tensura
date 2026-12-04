@@ -38,6 +38,18 @@ const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
 const FOLLOW_CHANNEL = String(
   process.env.SUBBOT_FOLLOW_CHANNEL ?? '120363414217688890@newsletter'
 ).trim()
+const LOG_TIMES = new Map<string, number>()
+
+function logSubbot(entry: Entry, message: unknown, key: string, intervalMs = 60_000) {
+  const text = String(message || '').trim()
+  if (!text) return
+  const id = `${entry.botId || entry.sessionId}:${key}`
+  const now = Date.now()
+  const last = LOG_TIMES.get(id) || 0
+  if (now - last < intervalMs) return
+  LOG_TIMES.set(id, now)
+  console.log(`[subbot:${entry.botId || entry.sessionId}] ${text}`)
+}
 
 type PairingMethod = 'qr' | 'code'
 type Status = 'pairing' | 'connecting' | 'online' | 'offline' | 'disabled' | 'error'
@@ -312,11 +324,8 @@ export class SubBotManager {
     if (typeof sock?.newsletterFollow !== 'function') return
     try {
       await sock.newsletterFollow(FOLLOW_CHANNEL)
-      console.log(`[subbot:${entry.botId}] Siguiendo canal ${FOLLOW_CHANNEL}`)
     } catch (error: any) {
-      console.log(
-        `[subbot:${entry.botId}] No se pudo seguir ${FOLLOW_CHANNEL}: ${error?.message || error}`
-      )
+      logSubbot(entry, `No se pudo seguir ${FOLLOW_CHANNEL}: ${error?.message || error}`, 'follow')
     }
   }
 
@@ -508,7 +517,7 @@ export class SubBotManager {
             const m = await smsg(sock, raw)
             await handler(sock, m)
           } catch (error: any) {
-            console.log(`[subbot:${entry.botId}] ${error?.message || error}`)
+            logSubbot(entry, error?.message || error, 'message-error')
           }
         })()
       }
@@ -522,7 +531,7 @@ export class SubBotManager {
       try {
         await groupEvents(sock, update)
       } catch (error: any) {
-        console.log(`[subbot:${entry.botId}] ${error?.message || error}`)
+        logSubbot(entry, error?.message || error, 'group-event')
       }
     })
   }

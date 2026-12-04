@@ -39,3 +39,7 @@ export async function stopMultiServerController(): Promise<void> {
 export function multiServerControllerRunning(): boolean {
   return Boolean(controller)
 }
+
+export function getRunningMultiServerController(): MultiServerController | null {
+  return controller
+}

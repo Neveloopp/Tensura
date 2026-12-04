@@ -9,6 +9,7 @@ import {
   startProjectWatcher,
   syncStatus,
 } from '../../core/system/sync.ts'
+import { getRunningMultiServerController } from '../../server/multiserver/service.ts'
 
 function short(text: string, max = 900) {
   const value = String(text || '').trim()
@@ -19,6 +20,49 @@ function fileList(files: string[], max = 12, bullet = '•') {
   const shown = files.slice(0, max).map(file => `│ ${bullet} ${file}`)
   if (files.length > max) shown.push(`│ … y ${files.length - max} más`)
   return shown
+}
+
+async function syncRemoteNodes() {
+  const controller = getRunningMultiServerController()
+  if (!controller) return []
+  try {
+    return await controller.syncNodes()
+  } catch (error: any) {
+    return [
+      {
+        node: 'remotos',
+        ok: false,
+        changed: 0,
+        restarted: 0,
+        agentRestartRequired: false,
+        errors: [String(error?.message || error)],
+        installError: null,
+        message: '',
+      },
+    ]
+  }
+}
+
+function remoteList(results: Awaited<ReturnType<typeof syncRemoteNodes>>) {
+  if (!results.length) return []
+  const lines = ['│', '│ Nodos remotos:']
+  for (const result of results) {
+    lines.push(
+      `│ • ${result.node}: ${
+        result.ok
+          ? `OK · ${result.changed} archivo(s), ${result.restarted} sub bot(s)`
+          : 'ERROR'
+      }`
+    )
+    if (result.agentRestartRequired) {
+      lines.push('│   Reinicia el agente del nodo para aplicar cambios de protocolo.')
+    }
+    if (result.installError) lines.push(`│   npm: ${short(result.installError, 120)}`)
+    for (const error of result.errors.slice(0, 3)) {
+      lines.push(`│   ${short(error, 120)}`)
+    }
+  }
+  return lines
 }
 
 export default {
@@ -102,11 +146,17 @@ export default {
     try {
       await m.reply('⏳ Buscando cambios en GitHub...')
       const result = await pullUpdates()
+      const remote = await syncRemoteNodes()
       const total = await commandReload()
 
       if (!result.changed.length) {
         return m.reply(
-          `(＾▽＾) Tensura ya está actualizado.\n• Comandos: ${total}\n• ${short(result.output, 300) || 'Sin cambios.'}`
+          [
+            '(＾▽＾) Tensura ya está actualizado.',
+            `• Comandos: ${total}`,
+            `• ${short(result.output, 300) || 'Sin cambios.'}`,
+            ...remoteList(remote),
+          ].join('\n')
         )
       }
 
@@ -131,6 +181,7 @@ export default {
             scheduled
               ? '│ Reiniciando el proceso para aplicar el resto de cambios.'
               : '│ Recarga manual necesaria; reinicio automático desactivado.',
+            ...remoteList(remote),
             '╰────────────',
           ].join('\n')
         )
@@ -144,6 +195,7 @@ export default {
           ...removed,
           '│',
           `│ Comandos recargados: ${total}`,
+          ...remoteList(remote),
           '╰────────────',
         ].join('\n')
       )

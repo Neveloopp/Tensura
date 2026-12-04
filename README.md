@@ -277,7 +277,8 @@ En la terminal, `npm run ms:controller` abre el CLI; `add` pide IP/host, puerto,
 - El reparto filtra por RAM libre, carga por núcleo y máximo de sub bots; además rebalancea de forma proactiva si otro nodo mejora el score (`MULTISERVER_REBALANCE_THRESHOLD=0.2`).
 - `MULTISERVER_AUTO_IMPORT=1` (por defecto cuando hay hooks) importa los sub bots habilitados existentes y revisa cada `MULTISERVER_IMPORT_INTERVAL_MS=30000`.
 - Para evitar duplicados, el proceso principal pausa el supervisor, marca los bots como externos y no inicia el local si el remoto está corriendo; el controlador detiene huérfanos y para el local cuando el remoto arranca. El worker remoto corre con `SUBBOT_SUPERVISOR_ENABLED=0`.
-- La sesión sincronizada se limita a `MULTISERVER_SESSION_MAX_MB=32` y `MULTISERVER_SESSION_MAX_FILES=2000`; puedes cambiar `MULTISERVER_SESSION_DIR` y `MULTISERVER_DATA_ROOT`.
+- `#sync` del bot principal también actualiza los nodos: cada agente hace `git pull --ff-only`, instala dependencias si cambió `package.json` y reinicia sus sub bots. El nodo debe ser un clon git; si cambia el código del agente o del protocolo, hay que reiniciar el proceso del agente para aplicarlo.
+- La sesión sincronizada se limita a `MULTISERVER_SESSION_MAX_MB=32` y `MULTISERVER_SESSION_MAX_FILES=20000`; puedes cambiar `MULTISERVER_SESSION_DIR` y `MULTISERVER_DATA_ROOT`.
 
 La guía completa, variables y API están en [`server/multiserver/README.md`](server/multiserver/README.md).
 

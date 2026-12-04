@@ -13,6 +13,7 @@ import {
   DEFAULT_RESERVE_MEM_MB,
   DEFAULT_SESSION_MAX_BYTES,
   DEFAULT_SESSION_MAX_FILES,
+  MAX_SESSION_MAX_FILES,
   MULTISERVER_VERSION,
   normalizeBotId,
   normalizeEnv,
@@ -86,7 +87,12 @@ const SESSION_MAX_BYTES = Math.round(
     1_000_000
 )
 const SESSION_MAX_FILES = Math.round(
-  toNumber(process.env.MULTISERVER_SESSION_MAX_FILES, DEFAULT_SESSION_MAX_FILES, 1, 10_000)
+  toNumber(
+    process.env.MULTISERVER_SESSION_MAX_FILES,
+    DEFAULT_SESSION_MAX_FILES,
+    1,
+    MAX_SESSION_MAX_FILES
+  )
 )
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -128,9 +134,6 @@ async function readLocalSession(sessionId: string): Promise<SessionBundle> {
   let total = 0
   const walk = async (dir: string, prefix = '') => {
     for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
-      if (files.length >= SESSION_MAX_FILES) {
-        throw new Error(SESSION_MAX_FILES === 0 ? 'Sesión inválida.' : 'La sesión tiene demasiados archivos.')
-      }
       if (entry.isSymbolicLink()) continue
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name
       const full = path.join(dir, entry.name)
@@ -139,6 +142,9 @@ async function readLocalSession(sessionId: string): Promise<SessionBundle> {
         continue
       }
       if (!entry.isFile()) continue
+      if (files.length >= SESSION_MAX_FILES) {
+        throw new Error('La sesión tiene demasiados archivos.')
+      }
       const stat = await fs.promises.stat(full)
       if (total + stat.size > SESSION_MAX_BYTES) {
         throw new Error('La sesión del sub bot es demasiado grande para sincronizarla.')
@@ -592,10 +598,16 @@ export class MultiServerController {
           assigned += 1
         } catch (error) {
           this.failedImports.set(record.botId, Date.now())
-          await this.fallbackLocalBot(record)
-          console.log(
-            `[multiserver] no se pudo mover ${record.botId}: ${toErrorMessage(error)}`
-          )
+          const message = toErrorMessage(error)
+          if (this.localStopped.has(record.botId) && this.shouldKeepLocalStopped(error)) {
+            await this.options.hooks.setExternalBot?.(record.botId, true)
+            console.log(
+              `[multiserver] no se pudo mover ${record.botId}: ${message} · se mantiene detenido en local`
+            )
+          } else {
+            await this.fallbackLocalBot(record)
+            console.log(`[multiserver] no se pudo mover ${record.botId}: ${message}`)
+          }
         }
       }
       this.lastReconcileAt = Date.now()
@@ -885,6 +897,16 @@ export class MultiServerController {
     return record
   }
 
+  private shouldKeepLocalStopped(error: unknown): boolean {
+    if (!this.hasOnlineNode()) return false
+    const message = toErrorMessage(error).toLowerCase()
+    return (
+      message.includes('demasiados archivos') ||
+      message.includes('demasiado grande') ||
+      message.includes('demasiados archivos para sincronizar')
+    )
+  }
+
   private async fallbackLocalBot(record: SubBotRecord | null): Promise<void> {
     if (!record) return
     this.localStopped.delete(record.botId)
@@ -1036,9 +1058,14 @@ export class MultiServerController {
     } finally {
       this.pendingAssignments.delete(botId)
     }
-    if (!localRecord) await this.options.hooks.setExternalBot?.(botId, false)
-    await this.fallbackLocalBot(localRecord)
-    throw new Error(toErrorMessage(lastError || 'No se pudo asignar el sub bot.'))
+    const message = toErrorMessage(lastError || 'No se pudo asignar el sub bot.')
+    if (this.localStopped.has(botId) && this.shouldKeepLocalStopped(lastError)) {
+      await this.options.hooks.setExternalBot?.(botId, true)
+    } else {
+      if (!localRecord) await this.options.hooks.setExternalBot?.(botId, false)
+      await this.fallbackLocalBot(localRecord)
+    }
+    throw new Error(message)
   }
 
   async stopBot(botId: string): Promise<boolean> {
@@ -1209,6 +1236,69 @@ export class MultiServerController {
     return moved
   }
 
+  async syncNodes(): Promise<
+    Array<{
+      node: string
+      ok: boolean
+      changed: number
+      restarted: number
+      agentRestartRequired: boolean
+      errors: string[]
+      installError: string | null
+      message: string
+    }>
+  > {
+    const results: Array<{
+      node: string
+      ok: boolean
+      changed: number
+      restarted: number
+      agentRestartRequired: boolean
+      errors: string[]
+      installError: string | null
+      message: string
+    }> = []
+    for (const runtime of this.runtimes.values()) {
+      if (!runtime.config.enabled) continue
+      if (runtime.status !== 'online' && runtime.status !== 'draining') continue
+      try {
+        const response = await this.agentRequest(
+          runtime.config,
+          'POST',
+          '/sync',
+          undefined,
+          300_000
+        )
+        if (response?.state) this.applyState(runtime, response.state)
+        const errors = Array.isArray(response?.errors)
+          ? response.errors.map((error: unknown) => String(error))
+          : []
+        results.push({
+          node: runtime.config.name,
+          ok: errors.length === 0 && !response?.installError,
+          changed: Array.isArray(response?.changed) ? response.changed.length : 0,
+          restarted: Number(response?.restarted || 0),
+          agentRestartRequired: Boolean(response?.agentRestartRequired),
+          errors,
+          installError: response?.installError ? String(response.installError) : null,
+          message: String(response?.output || '').slice(0, 300),
+        })
+      } catch (error) {
+        results.push({
+          node: runtime.config.name,
+          ok: false,
+          changed: 0,
+          restarted: 0,
+          agentRestartRequired: false,
+          errors: [toErrorMessage(error)],
+          installError: null,
+          message: '',
+        })
+      }
+    }
+    return results
+  }
+
   snapshot(): ControllerSnapshot {
     const nodes: NodeView[] = [...this.runtimes.values()].map(runtime => {
       const { token, ...safe } = runtime.config
@@ -1251,7 +1341,7 @@ export class MultiServerController {
   async waitForOnline(timeoutMs = 5_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if ([...this.runtimes.values()].some(runtime => runtime.state)) return true
+      if (this.hasOnlineNode()) return true
       await wait(250)
     }
     return false
