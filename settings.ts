@@ -34,6 +34,7 @@ export const settings = {
   prefixes: list(env.PREFIXES, ['#', '/', '.', '!']),
   link: env.BOT_LINK || 'https://github.com/Neveloopp',
   banner: env.BANNER_URL || '',
+  menuGif: env.MENU_GIF_URL || 'https://raw.githubusercontent.com/Neveloopp/data/master/w5a6.mp4',
   channel: {
     id: env.CHANNEL_ID || '',
     name: env.CHANNEL_NAME || 'Tensura',

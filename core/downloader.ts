@@ -51,7 +51,10 @@ export async function getJson(url: string, config: any = {}) {
     return response.data
   } catch (error: any) {
     const data = error?.response?.data
-    const message = data?.error?.message || data?.message
+    const message =
+      typeof data?.error === 'string'
+        ? data.error
+        : data?.error?.message || data?.message
     if (message) throw new Error(message)
     throw error
   }
@@ -79,6 +82,10 @@ export async function getBuffer(url: string, maxBytes = botConfig.download.maxBy
   try {
     const response = await fetch(url, { headers: BROWSER_HEADERS, redirect: 'follow', signal: controller.signal })
     if (!response.ok) throw new Error(`No se pudo descargar el archivo (HTTP ${response.status}).`)
+    const contentType = String(response.headers.get('content-type') || '').toLowerCase()
+    if (contentType.includes('text/html')) {
+      throw new Error('La API devolvió una página en vez del archivo.')
+    }
     const length = Number(response.headers.get('content-length') || 0)
     if (length && length > maxBytes) {
       throw new Error(`El archivo pesa ${formatBytes(length)} y el límite es ${formatBytes(maxBytes)}.`)
@@ -180,7 +187,11 @@ export async function evogb(endpoint: string, params: Record<string, any> = {}) 
   return getJson(url.toString())
 }
 
-export async function raylais(endpoint: string, params: Record<string, any> = {}) {
+export async function raylais(
+  endpoint: string,
+  params: Record<string, any> = {},
+  config: any = {}
+) {
   const url = new URL(`${botConfig.api.raylais.url}${endpoint}`)
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== '') {
@@ -188,7 +199,11 @@ export async function raylais(endpoint: string, params: Record<string, any> = {}
     }
   }
   return getJson(url.toString(), {
-    headers: { 'x-api-key': botConfig.api.raylais.key },
+    ...config,
+    headers: {
+      'x-api-key': botConfig.api.raylais.key,
+      ...(config.headers || {}),
+    },
   })
 }
 
@@ -248,18 +263,156 @@ export async function resolveYouTube(input: string) {
   return results[0]
 }
 
-export async function youtubeDownload(url: string, format: 'audio' | 'video', mode = 'medium') {
+export interface YouTubeDownload {
+  url: string
+  title?: string
+  duration?: string
+  size?: string
+  provider?: string
+  filename?: string
+  mimetype?: string
+  format?: string
+}
+
+const LOADERTO_TIMEOUT_MS = 90_000
+
+function sleep(ms: number) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
+function apiErrorMessage(json: any, fallback: string) {
+  const error = json?.error
+  if (typeof error === 'string' && error.trim()) return error
+  if (error?.message) return String(error.message)
+  if (json?.message) return String(json.message)
+  return fallback
+}
+
+function loadertoFormat(format: 'audio' | 'video', mode: string) {
+  if (format === 'audio') return 'mp3'
+  if (mode === 'fast') return '360'
+  if (mode === 'best') return '1080'
+  return '720'
+}
+
+async function raylaisYtDownload(
+  url: string,
+  format: 'audio' | 'video',
+  mode: string
+): Promise<YouTubeDownload> {
   const apiFormat = format === 'audio' ? 'mp3' : 'mp4'
   const json = await raylais('/api/dl/yt', { url, format: apiFormat, mode })
   if (json?.success === false) {
-    throw new Error(json?.error?.message || 'La API no pudo procesar el video.')
+    throw new Error(apiErrorMessage(json, 'Raylais no pudo procesar el video.'))
   }
   const direct = json?.url || json?.data?.url || json?.download
-  if (!direct) throw new Error('La API no devolvió un enlace de descarga.')
+  if (!direct) throw new Error('Raylais no devolvió un enlace de descarga.')
   return {
     url: direct,
     title: json?.title || '',
     duration: json?.duration || '',
     size: json?.size || '',
+    provider: 'Raylais',
+    format: json?.format || apiFormat,
+    mimetype: format === 'audio' ? 'audio/mpeg' : 'video/mp4',
   }
+}
+
+function loadertoMime(format: string, selected: string) {
+  if (format === 'video') return 'video/mp4'
+  if (selected === 'm4a') return 'audio/mp4'
+  if (selected === 'webm') return 'audio/webm'
+  if (selected === 'aac') return 'audio/aac'
+  if (selected === 'flac') return 'audio/flac'
+  if (selected === 'opus') return 'audio/opus'
+  if (selected === 'ogg') return 'audio/ogg'
+  if (selected === 'wav') return 'audio/wav'
+  return 'audio/mpeg'
+}
+
+async function loadertoDownload(
+  url: string,
+  format: 'audio' | 'video',
+  mode: string,
+  overrideFormat?: string
+): Promise<YouTubeDownload> {
+  const selected = overrideFormat || loadertoFormat(format, mode)
+  let json = await raylais(
+    '/api/loaderto/download',
+    { url, format: selected, timeout: 60 },
+    { timeout: LOADERTO_TIMEOUT_MS }
+  )
+
+  for (let attempt = 0; json?.pending && json?.id && attempt < 6; attempt++) {
+    await sleep(2500)
+    json = await raylais(
+      '/api/loaderto/download',
+      { id: json.id, timeout: 60 },
+      { timeout: LOADERTO_TIMEOUT_MS }
+    )
+  }
+
+  if (json?.success === false) {
+    throw new Error(apiErrorMessage(json, 'Loader.to no pudo procesar el video.'))
+  }
+  const rawDirect = json?.download_url || json?.url || json?.data?.download_url
+  if (!rawDirect) throw new Error('Loader.to no devolvió un enlace de descarga.')
+  const direct = /^https?:\/\//i.test(String(rawDirect))
+    ? String(rawDirect)
+    : new URL(String(rawDirect), botConfig.api.raylais.url).toString()
+  return {
+    url: direct,
+    title: json?.title || '',
+    duration: json?.duration || '',
+    size: json?.size || '',
+    provider: overrideFormat ? `Loader.to ${overrideFormat}` : 'Loader.to',
+    filename: json?.filename || '',
+    format: json?.format || selected,
+    mimetype: loadertoMime(format, selected),
+  }
+}
+
+export async function* youtubeDownloadSources(
+  url: string,
+  format: 'audio' | 'video',
+  mode = 'medium'
+): AsyncGenerator<YouTubeDownload> {
+  const providers: Array<[string, () => Promise<YouTubeDownload>]> = [
+    ['Raylais', () => raylaisYtDownload(url, format, mode)],
+    ['Loader.to', () => loadertoDownload(url, format, mode)],
+  ]
+  if (format === 'audio') {
+    providers.push(['Loader.to m4a', () => loadertoDownload(url, format, mode, 'm4a')])
+  }
+  if (format === 'video' && mode !== 'fast') {
+    providers.push(['Loader.to 360', () => loadertoDownload(url, format, 'fast')])
+  }
+
+  const errors: string[] = []
+  for (const [name, provider] of providers) {
+    try {
+      const result = await provider()
+      if (result?.url) yield result
+    } catch (error: any) {
+      errors.push(`${name}: ${error?.message || 'error desconocido'}`)
+    }
+  }
+
+  if (errors.length) {
+    throw new Error(`No pude descargar el contenido. ${errors.slice(0, 3).join(' | ')}`)
+  }
+}
+
+export async function youtubeDownload(
+  url: string,
+  format: 'audio' | 'video',
+  mode = 'medium'
+) {
+  for await (const source of youtubeDownloadSources(url, format, mode)) {
+    return source
+  }
+  throw new Error('No pude descargar el contenido.')
 }

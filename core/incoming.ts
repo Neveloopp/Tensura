@@ -1,6 +1,7 @@
 import botConfig from '../settings.ts'
 import { getChat, getSettings } from './system/database.ts'
-import { getMessageText, isGroupJid, isLink, normalizeJid } from './utils.ts'
+import { getContextInfo, getMessageText, isGroupJid, isLink, normalizeJid } from './utils.ts'
+import { isPlayCardText, isPlaySelection } from './playSelection.ts'
 
 const NO_PREFIX = new Set(['menu', 'help', 'allmenu'])
 const SEEN_TTL = 30_000
@@ -23,6 +24,11 @@ function messageKey(raw: any): string {
   return chat ? `${chat}:${id}` : id
 }
 
+function quotedText(message: any): string {
+  const context = getContextInfo(message)
+  return context?.quotedMessage ? String(getMessageText(context.quotedMessage) || '') : ''
+}
+
 export function shouldProcessIncoming(sock: any, raw: any): boolean {
   try {
     if (!raw?.message) return false
@@ -43,6 +49,7 @@ export function shouldProcessIncoming(sock: any, raw: any): boolean {
 
     const command = body.split(/\s+/)[0].toLowerCase()
     if (NO_PREFIX.has(command)) return true
+    if (isPlaySelection(body) && isPlayCardText(quotedText(raw.message))) return true
 
     if (group && isLink(body)) {
       const data = getChat(chat)

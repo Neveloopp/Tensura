@@ -17,7 +17,7 @@ function categoryInfo(category: string) {
   return CATEGORY_INFO[category] || { icon: '📦', label: category.toUpperCase() }
 }
 
-function buildMenu(settings: any, pushName: string, prefix: string) {
+function buildMenu(settings: any, pushName: string, prefix: string, compact = false) {
   const visible = commands.filter(command => !command.hidden)
   const categories = getCategories()
   const uptime = formatMs(process.uptime() * 1000)
@@ -40,12 +40,15 @@ function buildMenu(settings: any, pushName: string, prefix: string) {
     const info = categoryInfo(category)
     lines.push(`╭─〔 ${info.icon} ${info.label} 〕`)
     for (const command of list) {
-      const usage = command.usage ? ` ${command.usage}` : ''
+      const usage = !compact && command.usage ? ` ${command.usage}` : ''
       lines.push(`│ ✦ ${prefix}${command.name}${usage}`)
     }
     lines.push('╰────────────', '')
   }
 
+  if (compact) {
+    lines.push(`> Usa ${prefix}help <comando> para ver el uso.`)
+  }
   lines.push(
     `> ${botConfig.botName} · v${botConfig.version}`,
     botConfig.link ? `> ${botConfig.link}` : ''
@@ -94,11 +97,29 @@ export default {
     }
 
     const text = buildMenu(settings, m.pushName, activePrefix)
+    const compactText = buildMenu(settings, m.pushName, activePrefix, true)
+    const mediaText = text.length > 1024 ? compactText : text
+    const gif = settings.menuGif || botConfig.menuGif
+
+    if (gif) {
+      for (const caption of [...new Set([mediaText, compactText])]) {
+        try {
+          return await m.send({
+            video: { url: gif },
+            mimetype: 'video/mp4',
+            gifPlayback: true,
+            caption,
+          })
+        } catch {}
+      }
+    }
 
     if (settings.banner) {
-      try {
-        return await m.send({ image: { url: settings.banner }, caption: text })
-      } catch {}
+      for (const caption of [...new Set([mediaText, compactText])]) {
+        try {
+          return await m.send({ image: { url: settings.banner }, caption })
+        } catch {}
+      }
     }
 
     return m.reply(text)

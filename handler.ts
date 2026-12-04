@@ -27,6 +27,7 @@ import {
 } from './core/utils.ts'
 import { addWarning, botJid } from './core/group.ts'
 import { downloadTasks, normalTasks, stickerTasks } from './core/system/limiter.ts'
+import { isPlayCardText, isPlaySelection } from './core/playSelection.ts'
 
 const botAdminRefresh = new Map<string, number>()
 
@@ -114,9 +115,13 @@ export default async function handler(sock: any, m: any) {
   if (m.fromMe && (m.isGroup || !prefix)) return
 
   const noPrefixHelp = !prefix && ['menu', 'help', 'allmenu'].includes(command)
+  const playReply =
+    !prefix &&
+    isPlaySelection(body) &&
+    isPlayCardText(String(m.quoted?.text || ''))
   const cmdData = global.comandos.get(command)
 
-  if (!prefix && !noPrefixHelp) {
+  if (!prefix && !noPrefixHelp && !playReply) {
     await enforceAntiLink(sock, m)
     return
   }
