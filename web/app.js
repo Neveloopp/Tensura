@@ -36,7 +36,9 @@ const ICONS = {
   lock: "M6 10V8a6 6 0 0 1 12 0v2M5 10h14v10H5zM12 14v2",
   arrow: "M5 12h14M13 6l6 6-6 6",
   user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
-  dot: "M12 12h.01"
+  dot: "M12 12h.01",
+  eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  eyeOff: "M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.1 4.1M6.2 6.2A18.4 18.4 0 0 0 2 12s3.5 7 10 7a10.8 10.8 0 0 0 4.1-.8"
 };
 
 function icon(name, size = 18) {
@@ -221,6 +223,7 @@ function startPolling() {
 
 async function refresh(options = {}) {
   if (!state.session) return;
+  if (!state.overview && !options.silent) renderSkeleton();
   try {
     const result = await api("/overview");
     state.overview = result.data;
@@ -249,6 +252,7 @@ function renderLogin() {
     name: "phone",
     inputmode: "numeric",
     autocomplete: "tel",
+    enterkeyhint: "next",
     placeholder: "50585117242",
     required: true
   });
@@ -257,10 +261,26 @@ function renderLogin() {
     type: "password",
     name: "password",
     autocomplete: registering ? "new-password" : "current-password",
+    enterkeyhint: "go",
     minlength: registering ? 6 : null,
     placeholder: registering ? "Mínimo 6 caracteres" : "Tu contraseña",
     required: true
   });
+  const togglePassword = el(
+    "button",
+    {
+      class: "input-action",
+      type: "button",
+      "aria-label": "Mostrar contraseña",
+      onclick: () => {
+        const showing = password.type === "text";
+        password.type = showing ? "password" : "text";
+        togglePassword.setAttribute("aria-label", showing ? "Mostrar contraseña" : "Ocultar contraseña");
+        togglePassword.replaceChildren(icon(showing ? "eye" : "eyeOff", 16));
+      }
+    },
+    icon("eye", 16)
+  );
   const submitLabel = registering ? "Crear cuenta" : "Entrar al panel";
   const submit = el("button", { class: "btn btn--primary btn--block", type: "submit" }, submitLabel);
   const form = el(
@@ -286,6 +306,7 @@ function renderLogin() {
             csrf: result.csrf
           };
           state.authMode = "login";
+          renderSkeleton();
           await refresh({ force: true });
           startPolling();
           toast(registering ? "Cuenta creada." : "Sesión iniciada.", "gold");
@@ -297,9 +318,20 @@ function renderLogin() {
       }
     },
     el("div", { class: "field" }, el("label", { for: "login-phone" }, "Número de teléfono"), phone),
-    el("div", { class: "field" }, el("label", { for: "login-password" }, "Contraseña"), password),
+    el(
+      "div",
+      { class: "field" },
+      el("label", { for: "login-password" }, "Contraseña"),
+      el("div", { class: "input-wrap" }, password, togglePassword)
+    ),
     error,
-    submit
+    submit,
+    el(
+      "div",
+      { class: "login-meta" },
+      el("span", {}, icon("shield", 12), "Cifrado en tránsito"),
+      el("span", {}, icon("clock", 12), "Sesión de 12 h")
+    )
   );
   phone.id = "login-phone";
   password.id = "login-password";
@@ -324,8 +356,8 @@ function renderLogin() {
       "div",
       { class: "preview-top" },
       el("span", { class: "preview-dot" }),
-      el("span", {}, "Panel de sub bots"),
-      el("span", { class: "preview-badge" }, "En línea")
+      el("span", {}, "Consola de sesiones"),
+      el("span", { class: "preview-badge" }, "Privado")
     ),
     el(
       "div",
@@ -335,14 +367,14 @@ function renderLogin() {
         "div",
         { class: "preview-meta" },
         el("strong", {}, "WhatsApp conectado"),
-        el("span", {}, "Sesión activa · hace un momento")
+        el("span", {}, "Sesión principal · activa")
       ),
       el("span", { class: "preview-status" })
     ),
     el(
       "div",
       { class: "preview-foot" },
-      el("span", {}, "2 de 4 sesiones activas"),
+      el("span", {}, "Sesiones bajo tu control"),
       el("span", { class: "preview-meter" }, el("i"))
     )
   );
@@ -354,7 +386,8 @@ function renderLogin() {
       "div",
       { class: "login-brand" },
       brandMark(),
-      el("div", {}, el("span", {}, "Tensura"), el("small", {}, "Sub bot control"))
+      el("div", {}, el("span", {}, "Tensura"), el("small", {}, "Sub bot control")),
+      el("span", { class: "login-status" }, el("i"), "Panel privado")
     ),
     el(
       "div",
@@ -363,11 +396,11 @@ function renderLogin() {
         "div",
         { class: "login-copy" },
         el("p", { class: "eyebrow" }, "Tensura para WhatsApp"),
-        el("h1", { class: "display" }, "Tus números,", el("br"), el("em", {}, "en un solo lugar.")),
+        el("h1", { class: "display" }, "Tus números,", el("br"), el("em", {}, "bajo control.")),
         el(
           "p",
           { class: "lead" },
-          "Crea tu cuenta, vincula WhatsApp por QR o código y controla cada sesión desde un panel claro."
+          "Administra sesiones, vincula números y revisa el estado de cada sub bot desde una consola privada."
         )
       ),
       preview
@@ -375,9 +408,9 @@ function renderLogin() {
     el(
       "div",
       { class: "feature-list" },
-      el("div", { class: "feature" }, el("strong", {}, "Registro abierto"), el("span", {}, "Crea tu cuenta sin invitaciones.")),
-      el("div", { class: "feature" }, el("strong", {}, "Sesiones separadas"), el("span", {}, "Cada cuenta ve solo sus sub bots.")),
-      el("div", { class: "feature" }, el("strong", {}, "QR o código"), el("span", {}, "Vincula una cuenta en segundos."))
+      el("div", { class: "feature" }, el("strong", {}, "Privado por diseño"), el("span", {}, "Cada cuenta ve solo sus sesiones.")),
+      el("div", { class: "feature" }, el("strong", {}, "Sesiones aisladas"), el("span", {}, "Sub bots separados y bajo control.")),
+      el("div", { class: "feature" }, el("strong", {}, "Vinculación rápida"), el("span", {}, "Conecta WhatsApp por QR o código."))
     )
   );
 
@@ -387,14 +420,14 @@ function renderLogin() {
     el(
       "div",
       { class: "login-card" },
-      el("p", { class: "form-kicker" }, registering ? "Nueva cuenta" : "Acceso"),
-      el("h2", {}, registering ? "Crear cuenta" : "Entrar al panel"),
+      el("p", { class: "form-kicker" }, registering ? "Nueva cuenta" : "Acceso privado"),
+      el("h2", {}, registering ? "Crear cuenta" : "Entra a tu consola"),
       el(
         "p",
         { class: "login-card-sub" },
         registering
           ? "Elige un teléfono y una contraseña para empezar."
-          : "Entra con el teléfono y la contraseña de tu cuenta."
+          : "Usa el teléfono y la contraseña de tu cuenta para continuar."
       ),
       form,
       el(
@@ -403,16 +436,145 @@ function renderLogin() {
         el("span", {}, registering ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"),
         switchButton
       ),
-      el("div", { class: "login-foot" }, icon("lock", 14), "Cookies HttpOnly · sesión de 12 horas")
+      el("div", { class: "login-foot" }, icon("lock", 14), "Cookies HttpOnly · acceso cifrado")
     )
   );
 
   app.replaceChildren(el("main", { class: "login" }, visual, panel));
 }
 
+function renderSkeleton() {
+  document.title = "Tensura · Cargando";
+  const line = (width, height = 10) =>
+    el("span", { class: "skeleton skeleton-line", style: `width:${width};height:${height}px` });
+  const nav = [62, 48, 55].map(width =>
+    el(
+      "div",
+      { class: "skeleton-nav" },
+      el("span", { class: "skeleton skeleton-dot" }),
+      line(`${width}%`, 9)
+    )
+  );
+  const sidebar = el(
+    "aside",
+    { class: "skeleton-sidebar", "aria-hidden": "true" },
+    el(
+      "div",
+      { class: "skeleton-brand" },
+      el("span", { class: "skeleton skeleton-avatar-lg" }),
+      el("div", {}, line("78px", 10), line("48px", 7))
+    ),
+    el("div", { class: "skeleton-nav-list" }, nav),
+    el("div", { class: "skeleton-sidebar-bottom" }, line("100%", 36))
+  );
+  const topbar = el(
+    "header",
+    { class: "skeleton-topbar", "aria-hidden": "true" },
+    line("140px", 9),
+    line("112px", 30)
+  );
+  const head = el(
+    "div",
+    { class: "skeleton-head" },
+    el(
+      "div",
+      {},
+      line("88px", 8),
+      line("min(220px, 72%)", 34),
+      line("min(320px, 86%)", 10)
+    ),
+    el(
+      "div",
+      { class: "skeleton-head-actions" },
+      line("100px", 38),
+      line("100px", 38)
+    )
+  );
+  const stats = el(
+    "div",
+    { class: "skeleton-stats" },
+    [0, 1, 2, 3].map(() =>
+      el(
+        "div",
+        { class: "skeleton-card" },
+        el(
+          "div",
+          { class: "skeleton-card-top" },
+          line("60%", 8),
+          el("span", { class: "skeleton skeleton-icon" })
+        ),
+        line("42%", 30),
+        line("72%", 8)
+      )
+    )
+  );
+  const bots = el(
+    "div",
+    { class: "skeleton-panel" },
+    el(
+      "div",
+      { class: "skeleton-panel-head" },
+      line("120px", 12),
+      line("72px", 28)
+    ),
+    el(
+      "div",
+      {},
+      [0, 1, 2, 3, 4].map(() =>
+        el(
+          "div",
+          { class: "skeleton-bot" },
+          el("span", { class: "skeleton skeleton-avatar" }),
+          el(
+            "div",
+            { class: "skeleton-bot-main" },
+            line("45%", 10),
+            line("66%", 8)
+          ),
+          el("span", { class: "skeleton skeleton-pill" })
+        )
+      )
+    )
+  );
+  const guide = el(
+    "div",
+    { class: "skeleton-panel skeleton-guide" },
+    el(
+      "div",
+      {},
+      line("58%", 12),
+      line("90%", 8),
+      line("76%", 8),
+      el("span", { class: "skeleton skeleton-box", style: "width:100%;height:88px" }),
+      line("84%", 8),
+      line("62%", 8)
+    )
+  );
+  const page = el(
+    "main",
+    { class: "skeleton-page" },
+    head,
+    stats,
+    el("div", { class: "skeleton-content" }, bots, guide)
+  );
+  app.replaceChildren(
+    el(
+      "div",
+      {
+        class: "skeleton-shell",
+        role: "status",
+        "aria-busy": "true",
+        "aria-label": "Cargando panel"
+      },
+      sidebar,
+      el("div", { class: "skeleton-main" }, topbar, page)
+    )
+  );
+}
+
 function renderDashboard() {
   if (!state.overview) {
-    app.replaceChildren(el("div", { class: "boot" }, brandMark("brand-mark--pulse"), el("span", {}, "Cargando panel")));
+    renderSkeleton();
     return;
   }
   document.title = "Tensura · Sub bots";
@@ -1064,8 +1226,8 @@ function renderPairingCompleted(pairing) {
       { class: "pairing" },
       el(
         "div",
-        { class: "qr-frame", style: "width: 88px; height: 88px; padding: 0; border-radius: 50%; border-color: rgba(56,211,159,.4)" },
-        el("span", { style: "color: #38d39f; display:flex" }, icon("check", 40))
+        { class: "qr-frame", style: "width: 88px; height: 88px; padding: 0; border-radius: 50%; border-color: rgba(214,180,90,.42)" },
+        el("span", { style: "color: var(--accent); display:flex" }, icon("check", 40))
       ),
       el("h4", { class: "pairing-title" }, "Sub bot conectado"),
       el("p", { class: "pairing-text" }, `La cuenta +${pairing.botId} ya forma parte de Tensura y quedó activa.`)
@@ -1139,6 +1301,7 @@ async function boot() {
     const session = await api("/session");
     if (session.authenticated) {
       state.session = { phone: session.phone, role: session.role, csrf: session.csrf };
+      renderSkeleton();
       await refresh({ force: true });
       startPolling();
       return;
