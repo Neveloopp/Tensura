@@ -558,12 +558,11 @@ export class SubBotManager {
             const m = await smsg(sock, raw)
             await handler(sock, m)
           } catch (error: any) {
-            logSubbot(
-              entry,
-              `error=message-error ${error?.message || error}`,
-              'message-error',
-              10_000
-            )
+            const detail = String(error?.stack || error?.message || error)
+              .split('\n')
+              .slice(0, 3)
+              .join(' | ')
+            logSubbot(entry, `error=message-error ${detail}`, 'message-error', 10_000)
           }
         })()
       }

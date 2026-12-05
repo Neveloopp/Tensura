@@ -1,6 +1,8 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
+import { initDB } from '../../../core/system/database.ts'
+import { reloadCommands } from '../../../core/system/commandLoader.ts'
 import { SUBBOT_FATAL_EXIT_CODE } from './protocol.ts'
 
 const botRoot = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
@@ -62,6 +64,9 @@ async function probeNetwork() {
 async function main() {
   if (!botId) throw new Error('Falta MULTISERVER_BOT_ID.')
   await probeNetwork()
+  initDB()
+  const total = await reloadCommands()
+  console.log(`[subbot-worker] error=none commands=${total}`)
   await subBotManager.init()
   const bot = await subBotManager.startBot(botId)
   if (!bot) throw new Error('No se pudo iniciar el sub bot.')
