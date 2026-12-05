@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 import { SUBBOT_FATAL_EXIT_CODE } from './protocol.ts'
 
 const botRoot = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
@@ -27,8 +28,40 @@ let healthTimer: NodeJS.Timeout | null = null
 let parentTimer: NodeJS.Timeout | null = null
 let lastHealth = ''
 
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
+  ])
+}
+
+async function probeNetwork() {
+  try {
+    const { version } = await withTimeout(fetchLatestWaWebVersion(), 10_000)
+    const parsed = Array.isArray(version) ? version.join('.') : 'unknown'
+    console.log(`[subbot-worker] error=none wa-version=${parsed}`)
+  } catch (error: any) {
+    console.error(`[subbot-worker] error=wa-version-fetch ${error?.message || error}`)
+  }
+  try {
+    const res = await fetch('https://web.whatsapp.com', {
+      signal: AbortSignal.timeout(8_000),
+    })
+    console.log(`[subbot-worker] error=none wa-web-status=${res.status}`)
+  } catch (error: any) {
+    console.error(`[subbot-worker] error=wa-web-probe ${error?.message || error}`)
+  }
+  try {
+    const res = await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(8_000) })
+    console.log(`[subbot-worker] error=none egress-ip=${(await res.text()).trim()}`)
+  } catch (error: any) {
+    console.error(`[subbot-worker] error=egress-ip ${error?.message || error}`)
+  }
+}
+
 async function main() {
   if (!botId) throw new Error('Falta MULTISERVER_BOT_ID.')
+  await probeNetwork()
   await subBotManager.init()
   const bot = await subBotManager.startBot(botId)
   if (!bot) throw new Error('No se pudo iniciar el sub bot.')

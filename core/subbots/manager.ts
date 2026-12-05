@@ -495,7 +495,15 @@ export class SubBotManager {
         0
     )
     const message = statusFromReason(reason)
-    logSubbot(entry, `error=connection-close code=${reason} ${message}`, 'close', 30_000)
+    const detail = String(error?.message || error?.output?.payload?.message || '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 180)
+    logSubbot(
+      entry,
+      `error=connection-close code=${reason} ${message}${detail ? ` (${detail})` : ''}`,
+      'close',
+      30_000
+    )
 
     if (!entry.paired) {
       if (reason === DisconnectReason.restartRequired) {
