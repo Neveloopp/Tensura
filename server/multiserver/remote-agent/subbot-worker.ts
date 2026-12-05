@@ -1,8 +1,8 @@
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 import { initDB } from '../../../core/system/database.ts'
 import { reloadCommands } from '../../../core/system/commandLoader.ts'
+import { resolveBaileysVersion } from '../../../core/baileys.ts'
 import { SUBBOT_FATAL_EXIT_CODE } from './protocol.ts'
 
 const botRoot = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
@@ -39,7 +39,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 async function probeNetwork() {
   try {
-    const { version } = await withTimeout(fetchLatestWaWebVersion(), 10_000)
+    const version = await withTimeout(resolveBaileysVersion(), 10_000)
     const parsed = Array.isArray(version) ? version.join('.') : 'unknown'
     console.log(`[subbot-worker] error=none wa-version=${parsed}`)
   } catch (error: any) {
