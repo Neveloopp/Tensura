@@ -481,6 +481,21 @@ installConsoleFilter()
         stopRemoteBot: async botId => {
           if (controller) await controller.stopBot(botId)
         },
+        remoteView: botId => {
+          const assignment = multiServerStore.getAssignment(botId)
+          if (!assignment) return null
+          const snapshot = controller?.snapshot()
+          const node = snapshot?.nodes.find(item => item.id === assignment.nodeId)
+          const worker = node?.bots.find(item => item.botId === botId)
+          const online = Boolean(worker && worker.status === 'running' && node?.status === 'online')
+          return {
+            remote: true,
+            status: online ? 'online' : worker ? 'connecting' : 'offline',
+            connected: online,
+            lastStartedAt: online ? assignment.movedAt || assignment.updatedAt : null,
+            lastError: assignment.lastError || worker?.lastError || null,
+          }
+        },
       })
       console.log(chalk.cyan(`[web] Panel disponible en http://${host}:${port}`))
     } catch (error: any) {

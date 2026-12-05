@@ -829,10 +829,11 @@ function emptyBots() {
 }
 
 function renderBot(bot) {
+  const remote = Boolean(bot.remote);
   const running = bot.connected || bot.status === "online" || bot.status === "connecting";
   const action = running ? "stop" : "start";
-  const actionLabel = running ? "Detener" : "Iniciar";
-  const actionIcon = running ? "stop" : "power";
+  const actionLabel = running ? "Detener" : remote ? "Remoto" : "Iniciar";
+  const actionIcon = running ? "stop" : remote ? "server" : "power";
   const actionClass = running ? "btn--ghost" : "btn--primary";
 
   const actionButton = el(
@@ -840,6 +841,8 @@ function renderBot(bot) {
     {
       class: `btn ${actionClass} btn--small`,
       type: "button",
+      disabled: remote && !running,
+      title: remote && !running ? "Este sub bot se administra desde un servidor remoto." : null,
       onclick: event => runBotAction(bot, action, event.currentTarget)
     },
     icon(actionIcon, 14),

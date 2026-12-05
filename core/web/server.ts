@@ -3,7 +3,7 @@ import http from 'http'
 import path from 'path'
 import crypto from 'crypto'
 import { fileURLToPath } from 'url'
-import type { SubBotManager } from '../subbots/manager.ts'
+import type { SubBotManager, SubBotView } from '../subbots/manager.ts'
 import { webAccountStore, type WebAccount, type WebAccountRole } from './accounts.ts'
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web')
@@ -15,6 +15,14 @@ const SESSION_FILE = path.resolve(
   process.env.SUBBOT_WEB_SESSIONS_FILE || path.join('database', 'web-sessions.json')
 )
 
+type RemoteBotView = {
+  remote?: boolean
+  status?: SubBotView['status']
+  connected?: boolean
+  lastStartedAt?: string | null
+  lastError?: string | null
+}
+
 type WebOptions = {
   manager: SubBotManager
   host: string
@@ -23,6 +31,7 @@ type WebOptions = {
   ownerPassword?: string
   removeRemoteBot?: (botId: string) => void | Promise<void>
   stopRemoteBot?: (botId: string) => void | Promise<void>
+  remoteView?: (botId: string) => RemoteBotView | null
 }
 
 type Session = {
@@ -504,7 +513,12 @@ export class SubBotWebServer {
     const scope = this.sessionScope(session)
 
     if (pathname === '/api/overview' && method === 'GET') {
-      return json(res, 200, { ok: true, data: await this.options.manager.snapshot(scope) })
+      const snapshot = await this.options.manager.snapshot(scope)
+      const bots = snapshot.bots.map(bot => {
+        const remote = this.options.remoteView?.(bot.botId)
+        return remote ? { ...bot, ...remote } : bot
+      })
+      return json(res, 200, { ok: true, data: { ...snapshot, bots } })
     }
 
     if (pathname === '/api/pairings' && method === 'POST') {
