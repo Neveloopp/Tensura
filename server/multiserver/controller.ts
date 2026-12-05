@@ -98,6 +98,14 @@ const SESSION_MAX_FILES = Math.round(
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
+function isPermanentBotError(value: unknown): boolean {
+  const text = String(value || '').toLowerCase()
+  if (!text) return false
+  return /(deshabilitó|volver a vincular|cerrada desde whatsapp|rechazó esta sesión|sesión de whatsapp no es válida|no es válida|reemplazó a este sub bot|logged out|forbidden|bad session|connection replaced|sesión de este sub bot no existe)/i.test(
+    text
+  )
+}
+
 function formatMb(bytes: number): string {
   const mb = Number(bytes || 0) / 1_000_000
   if (mb >= 1_000) return `${(mb / 1_000).toFixed(1)} GB`
@@ -659,6 +667,10 @@ export class MultiServerController {
         continue
       }
       const exited = assignment.status === 'exited' || assignment.status === 'error'
+      if (exited && isPermanentBotError(assignment.lastError)) {
+        await this.retireBrokenAssignment(assignment)
+        continue
+      }
       if (
         exited &&
         runtime.status === 'online' &&
@@ -682,6 +694,22 @@ export class MultiServerController {
         await this.relocate(assignment, undefined, false)
       }
     }
+  }
+
+  private async retireBrokenAssignment(assignment: Assignment): Promise<void> {
+    const message = assignment.lastError || 'La sesión del sub bot no es válida.'
+    await this.stopRemoteAssignment(assignment)
+    multiServerStore.removeAssignment(assignment.botId)
+    this.pendingAssignments.delete(assignment.botId)
+    this.localStopped.delete(assignment.botId)
+    this.failedImports.delete(assignment.botId)
+    await subBotStore.markError(assignment.botId, message).catch(() => undefined)
+    await subBotStore.setEnabled(assignment.botId, false).catch(() => undefined)
+    await Promise.resolve(this.options.hooks.disableLocalBot?.(assignment.botId)).catch(
+      () => undefined
+    )
+    await this.options.hooks.setExternalBot?.(assignment.botId, false)
+    console.log(`[multiserver] ${assignment.botId} detenido: ${message}`)
   }
 
   private async maintain() {
