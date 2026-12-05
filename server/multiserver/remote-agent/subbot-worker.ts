@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { initDB } from '../../../core/system/database.ts'
 import { reloadCommands } from '../../../core/system/commandLoader.ts'
 import { resolveBaileysVersion } from '../../../core/baileys.ts'
+import { SUBBOT_SHARED_ENV_KEYS } from '../../../core/subbots/sharedEnv.ts'
 import { SUBBOT_FATAL_EXIT_CODE } from './protocol.ts'
 
 const botRoot = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
@@ -67,6 +68,8 @@ async function main() {
   initDB()
   const total = await reloadCommands()
   console.log(`[subbot-worker] error=none commands=${total}`)
+  const sharedConfig = SUBBOT_SHARED_ENV_KEYS.filter(key => Boolean(String(process.env[key] || '').length))
+  console.log(`[subbot-worker] error=none shared-config=${sharedConfig.join(',') || 'none'}`)
   await subBotManager.init()
   const bot = await subBotManager.startBot(botId)
   if (!bot) throw new Error('No se pudo iniciar el sub bot.')

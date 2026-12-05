@@ -34,6 +34,7 @@ import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
+import { sharedSubBotEnv } from './core/subbots/sharedEnv.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
 import { startSubBotWebServer } from './core/web/server.ts'
 import { getMultiServerController, stopMultiServerController } from './server/multiserver/service.ts'
@@ -437,6 +438,7 @@ installConsoleFilter()
       startLocalBot: botId => subBotManager.startBot(botId).then(() => undefined),
       disableLocalBot: botId => subBotManager.stopBot(botId).then(() => undefined),
     })
+    controller.setSharedEnv(sharedSubBotEnv())
     subBotManager.setPairedHook(async botId => {
       if (!controller) return
       await controller.assignBot({ botId })
@@ -447,6 +449,7 @@ installConsoleFilter()
         `[multiserver] controlador activo${imported ? ` · ${imported} sub bot(s) movidos` : ''}.`
       )
     )
+    await controller.applySharedEnv()
   } catch (error: any) {
     console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
   }

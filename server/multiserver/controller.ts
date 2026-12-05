@@ -255,6 +255,7 @@ export class MultiServerController {
   private localStopped = new Set<string>()
   private assignmentQueues = new Map<string, Promise<unknown>>()
   private pinnedWaitLog = new Map<string, number>()
+  private sharedEnv: Record<string, string> = {}
 
   constructor(options: Partial<ControllerOptions> = {}) {
     this.options = {
@@ -310,6 +311,10 @@ export class MultiServerController {
 
   setHooks(hooks: ControllerHooks) {
     this.options.hooks = { ...this.options.hooks, ...hooks }
+  }
+
+  setSharedEnv(env: Record<string, string>) {
+    this.sharedEnv = normalizeEnv(env)
   }
 
   hasOnlineNode(): boolean {
@@ -756,6 +761,98 @@ export class MultiServerController {
     }
   }
 
+  async applySharedEnv(): Promise<number> {
+    const shared = this.sharedEnv
+    if (!Object.keys(shared).length) return 0
+    if (this.runtimes.size && !this.hasOnlineNode()) await this.waitForOnline(5_000)
+    let updated = 0
+    for (const assignment of [...multiServerStore.assignments()]) {
+      const nextEnv = normalizeEnv({ ...assignment.env, ...shared })
+      if (JSON.stringify(nextEnv) === JSON.stringify(assignment.env)) continue
+      const now = new Date().toISOString()
+      const saved = multiServerStore.saveAssignment({
+        ...assignment,
+        env: nextEnv,
+        updatedAt: now,
+      })
+      updated += 1
+      const runtime = this.runtimes.get(saved.nodeId)
+      const bot = runtime?.state?.bots.find(item => item.botId === saved.botId)
+      const running = Boolean(bot && (bot.status === 'running' || bot.status === 'starting'))
+      if (!runtime || runtime.status !== 'online' || !running) {
+        logEvent('info', {
+          scope: 'controller',
+          event: 'env-saved',
+          nodeId: saved.nodeId,
+          nodeName: runtime?.config.name,
+          botId: saved.botId,
+          message: 'Configuración compartida guardada; se aplicará al reiniciar el sub bot.',
+        })
+        continue
+      }
+      await this.enqueueBotAssign(saved.botId, async () => {
+        this.pendingAssignments.add(saved.botId)
+        try {
+          const record = await subBotStore.get(saved.botId).catch(() => null)
+          if (!record) throw new Error('No se encontró el registro del sub bot.')
+          const stopped = await this.stopRemoteAssignment(saved)
+          if (!stopped) {
+            throw new Error('No se pudo detener el sub bot para aplicar la configuración.')
+          }
+          let lastError: unknown = null
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const response = await this.agentRequest(runtime.config, 'POST', '/assign', {
+                botId: saved.botId,
+                name: saved.name,
+                env: nextEnv,
+                record,
+              })
+              if (response.state) this.applyState(runtime, response.state)
+              lastError = null
+              break
+            } catch (error) {
+              lastError = error
+              if (attempt === 0) await wait(2_000)
+            }
+          }
+          if (lastError) throw lastError
+          const appliedAt = new Date().toISOString()
+          const current = multiServerStore.getAssignment(saved.botId)
+          if (current) {
+            multiServerStore.saveAssignment({
+              ...current,
+              env: nextEnv,
+              movedAt: appliedAt,
+              updatedAt: appliedAt,
+            })
+          }
+          logEvent('info', {
+            scope: 'controller',
+            event: 'env-applied',
+            nodeId: saved.nodeId,
+            nodeName: runtime.config.name,
+            botId: saved.botId,
+            message: 'Configuración compartida aplicada; sub bot reiniciado.',
+          })
+        } catch (error) {
+          logEvent('error', {
+            scope: 'controller',
+            event: 'env-apply-failed',
+            nodeId: saved.nodeId,
+            nodeName: runtime.config.name,
+            botId: saved.botId,
+            message: 'No se pudo aplicar la configuración compartida; se reintentará al reiniciar.',
+            error,
+          })
+        } finally {
+          this.pendingAssignments.delete(saved.botId)
+        }
+      })
+    }
+    return updated
+  }
+
   private coolingDown(assignment: Assignment): boolean {
     if (!assignment.movedAt) return false
     const age = Date.now() - Date.parse(assignment.movedAt)
@@ -830,6 +927,7 @@ export class MultiServerController {
 
   private async relocateUnhealthy() {
     for (const assignment of multiServerStore.assignments()) {
+      if (this.pendingAssignments.has(assignment.botId)) continue
       const runtime = this.runtimes.get(assignment.nodeId)
       if (!runtime) {
         logEvent('error', {
@@ -1185,7 +1283,7 @@ export class MultiServerController {
   }
 
   private async assignBotInternal(input: AssignBotInput, botId: string): Promise<Assignment> {
-    const env = normalizeEnv(input.env)
+    const env = normalizeEnv({ ...input.env, ...this.sharedEnv })
     const existing = multiServerStore.getAssignment(botId)
     let record = input.record || (await subBotStore.get(botId).catch(() => null))
     if (!record) record = null
