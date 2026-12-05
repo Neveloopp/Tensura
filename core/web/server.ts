@@ -21,6 +21,7 @@ type WebOptions = {
   port: number
   ownerPhone?: string
   ownerPassword?: string
+  removeRemoteBot?: (botId: string) => void | Promise<void>
 }
 
 type Session = {
@@ -543,6 +544,11 @@ export class SubBotWebServer {
     if (botMatch && method === 'DELETE') {
       if (!this.requireSession(req, res, true)) return
       await this.options.manager.removeBot(botMatch[1], scope)
+      try {
+        await this.options.removeRemoteBot?.(botMatch[1])
+      } catch (error: any) {
+        console.log(`[web] no se pudo limpiar el sub bot remoto ${botMatch[1]}: ${error?.message || error}`)
+      }
       return json(res, 200, { ok: true, data: await this.options.manager.snapshot(scope) })
     }
 

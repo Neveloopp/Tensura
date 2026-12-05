@@ -643,6 +643,19 @@ export class MultiServerAgent {
         return json(res, 200, { ok: true, bot: this.publicBot(bot) })
       }
 
+      if (botMatch && method === 'DELETE') {
+        const id = normalizeBotId(botMatch[1])
+        const record = (await this.readRecord(id)) || this.bots.get(id)?.record || null
+        await this.enqueueAssign(async () => {
+          await this.stopBotUnlocked(id)
+          await fs.promises.rm(this.botDataFile(id), { force: true })
+          if (record?.sessionId) {
+            await fs.promises.rm(this.sessionDir(record.sessionId), { recursive: true, force: true })
+          }
+        })
+        return json(res, 200, { ok: true, state: await this.state() })
+      }
+
       const botAction = url.pathname.match(/^\/bots\/([a-zA-Z0-9_-]+)\/(stop|restart)$/)
       if (botAction && method === 'POST') {
         if (botAction[2] === 'stop') {
@@ -1022,6 +1035,14 @@ export class MultiServerAgent {
     })
   }
 }
+
+process.on('unhandledRejection', error => {
+  console.error(`[multiserver] unhandledRejection: ${toErrorMessage(error)}`)
+})
+
+process.on('uncaughtException', error => {
+  console.error(`[multiserver] uncaughtException: ${toErrorMessage(error)}`)
+})
 
 async function main() {
   const options = parseArgs(process.argv.slice(2))

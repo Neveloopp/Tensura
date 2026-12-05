@@ -471,6 +471,9 @@ installConsoleFilter()
         port,
         ownerPhone,
         ownerPassword,
+        removeRemoteBot: async botId => {
+          if (controller) await controller.removeBot(botId)
+        },
       })
       console.log(chalk.cyan(`[web] Panel disponible en http://${host}:${port}`))
     } catch (error: any) {

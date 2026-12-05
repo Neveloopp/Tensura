@@ -24,6 +24,7 @@ process.chdir(botRoot)
 const { subBotManager } = await import(pathToFileURL(managerPath).href)
 
 let healthTimer: NodeJS.Timeout | null = null
+let parentTimer: NodeJS.Timeout | null = null
 
 async function main() {
   if (!botId) throw new Error('Falta MULTISERVER_BOT_ID.')
@@ -43,6 +44,12 @@ async function main() {
       .catch(() => undefined)
   }, 5_000)
   healthTimer.unref?.()
+
+  const parentPid = process.ppid
+  parentTimer = setInterval(() => {
+    if (process.ppid !== parentPid || process.ppid <= 1) void shutdown(1)
+  }, 5_000)
+  parentTimer.unref?.()
 }
 
 let stopping = false
@@ -54,6 +61,8 @@ const shutdown = async (code = 0) => {
   clearInterval(keepAlive)
   if (healthTimer) clearInterval(healthTimer)
   healthTimer = null
+  if (parentTimer) clearInterval(parentTimer)
+  parentTimer = null
   await subBotManager.shutdown().catch(() => undefined)
   process.exit(code)
 }

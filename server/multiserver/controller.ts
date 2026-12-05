@@ -70,6 +70,7 @@ type ControllerOptions = {
   importIntervalMs: number
   rebalanceThreshold: number
   autoImport: boolean
+  autoRebalance: boolean
   hooks: ControllerHooks
 }
 
@@ -290,6 +291,8 @@ export class MultiServerController {
       autoImport:
         options.autoImport ??
         (Boolean(options.hooks?.stopLocalBot) && toBoolean(process.env.MULTISERVER_AUTO_IMPORT, true)),
+      autoRebalance:
+        options.autoRebalance ?? toBoolean(process.env.MULTISERVER_AUTO_REBALANCE, false),
       hooks: options.hooks || {},
     }
   }
@@ -875,9 +878,25 @@ export class MultiServerController {
     }
   }
 
-  private async stopRemoteAssignment(assignment: Assignment): Promise<void> {
+  private async deleteRemoteAssignment(assignment: Assignment): Promise<boolean> {
     const runtime = this.runtimes.get(assignment.nodeId)
-    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return
+    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
+    try {
+      const response = await this.agentRequest(
+        runtime.config,
+        'DELETE',
+        `/bots/${encodeURIComponent(assignment.botId)}`
+      )
+      if (response.state) this.applyState(runtime, response.state)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async stopRemoteAssignment(assignment: Assignment): Promise<boolean> {
+    const runtime = this.runtimes.get(assignment.nodeId)
+    if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
     try {
       const response = await this.agentRequest(
         runtime.config,
@@ -885,7 +904,9 @@ export class MultiServerController {
         `/bots/${encodeURIComponent(assignment.botId)}/stop`
       )
       if (response.state) this.applyState(runtime, response.state)
+      return true
     } catch {
+      return false
     }
   }
 
@@ -975,7 +996,14 @@ export class MultiServerController {
       ) {
         throw new Error('No se pudo exportar la sesión del sub bot antes de reasignarlo.')
       }
-      await this.stopRemoteAssignment(existing)
+      const stopped = await this.stopRemoteAssignment(existing)
+      if (
+        !stopped &&
+        existingRuntime &&
+        (existingRuntime.status === 'online' || existingRuntime.status === 'draining')
+      ) {
+        throw new Error('No se pudo detener el sub bot anterior antes de moverlo.')
+      }
       multiServerStore.removeAssignment(botId)
     }
 
@@ -1086,6 +1114,26 @@ export class MultiServerController {
     return true
   }
 
+  async removeBot(botId: string): Promise<boolean> {
+    const id = normalizeBotId(botId)
+    return this.enqueueBotAssign(id, async () => {
+      const assignment = multiServerStore.getAssignment(id)
+      this.pendingAssignments.delete(id)
+      this.localStopped.delete(id)
+      this.failedImports.delete(id)
+      if (!assignment) {
+        await this.options.hooks.setExternalBot?.(id, false)
+        return false
+      }
+      if (!(await this.deleteRemoteAssignment(assignment))) {
+        await this.stopRemoteAssignment(assignment)
+      }
+      multiServerStore.removeAssignment(id)
+      await this.options.hooks.setExternalBot?.(id, false)
+      return true
+    })
+  }
+
   async restartBot(botId: string): Promise<boolean> {
     const id = normalizeBotId(botId)
     return this.enqueueBotAssign(id, async () => {
@@ -1151,7 +1199,8 @@ export class MultiServerController {
     }
     const exported = await this.exportAssignmentSession(assignment)
     if (!exported && (current?.status === 'online' || current?.status === 'draining')) return false
-    await this.stopRemoteAssignment(assignment)
+    const stopped = await this.stopRemoteAssignment(assignment)
+    if (!stopped && (current?.status === 'online' || current?.status === 'draining')) return false
     multiServerStore.removeAssignment(assignment.botId)
     try {
       await this.assignBot({
@@ -1197,6 +1246,8 @@ export class MultiServerController {
         }
       }
     }
+
+    if (!force && !this.options.autoRebalance) return moved
 
     const online = [...this.runtimes.values()].filter(
       runtime =>
