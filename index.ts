@@ -46,6 +46,7 @@ import { installConsoleFilter } from './core/system/consoleFilter.ts'
 let useCode = false
 let phoneNumber = ''
 let starting = false
+let mainTestSent = false
 let schedulerTimer: any = null
 let webServer: Awaited<ReturnType<typeof startSubBotWebServer>> | null = null
 let servicesStopped = false
@@ -278,6 +279,34 @@ async function startBot() {
           event: 'connection-open',
           message: `Conectado como ${sock.user?.id || 'Tensura'}`,
         })
+        if (!mainTestSent) {
+          mainTestSent = true
+          const rawTarget = String(botConfig.owner?.[0] || process.env.OWNER_NUMBER || '').trim()
+          const target = rawTarget.includes('@')
+            ? rawTarget
+            : `${rawTarget.replace(/\D/g, '')}@s.whatsapp.net`
+          if (target && !target.startsWith('@')) {
+            void sock
+              .sendMessage(target, {
+                text: '✅ Tensura está conectado. Responde a este mensaje para probar la recepción.',
+              })
+              .then(() =>
+                logEvent('info', {
+                  scope: 'main',
+                  event: 'test-sent',
+                  message: `Mensaje de prueba enviado a ${target}`,
+                })
+              )
+              .catch((error: any) =>
+                logEvent('error', {
+                  scope: 'main',
+                  event: 'test-send-failed',
+                  message: error?.message || String(error),
+                  error,
+                })
+              )
+          }
+        }
         if (pairingTimer) {
           clearTimeout(pairingTimer)
           pairingTimer = null
@@ -365,7 +394,16 @@ async function startBot() {
     })
 
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
-      if (type !== 'notify') return
+      if (type !== 'notify') {
+        if (messages?.length) {
+          logEvent('info', {
+            scope: 'main',
+            event: `messages-${String(type || 'unknown')}`,
+            message: `${messages.length} mensaje(s) de tipo ${String(type || 'unknown')}.`,
+          })
+        }
+        return
+      }
 
       if (messages?.length) {
         logEvent('info', {
