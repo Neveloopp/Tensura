@@ -246,6 +246,11 @@ async function startBot() {
             if ((global as any).sock !== sock) return
 
             const pretty = String(code || '').match(/.{1,4}/g)?.join('-') || code
+            logEvent('info', {
+              scope: 'main',
+              event: 'pairing-code',
+              message: String(pretty),
+            })
             console.log(chalk.bgMagenta.white.bold('\n  CÓDIGO DE VINCULACIÓN  '), chalk.bold.white(pretty), '\n')
             console.log(
               chalk.gray(
@@ -351,6 +356,7 @@ async function startBot() {
                 scope: 'main',
                 event: 'blocklist',
                 message: `${(blocked || []).length} número(s) bloqueado(s); owner=${ownerBlocked ? 'sí' : 'no'}.`,
+                data: { blocked: (blocked || []).map((jid: string) => normalizeJid(jid)) },
               })
               if (ownerBlocked) {
                 await sock.updateBlockStatus(target, 'unblock')
@@ -487,6 +493,12 @@ async function startBot() {
           scope: 'main',
           event: `messages-${String(type || 'unknown')}`,
           message: `${messages.length} mensaje(s) de tipo ${String(type || 'unknown')}.`,
+          data:
+            type === 'notify'
+              ? {
+                  senders: [...new Set((messages || []).map((raw: any) => normalizeJid(raw?.key?.remoteJid)))],
+                }
+              : undefined,
         })
       }
 
@@ -533,6 +545,16 @@ async function startBot() {
         const groups = list.filter((raw: any) =>
           String(raw?.key?.remoteJid || '').endsWith('@g.us')
         ).length
+        const privateSenders = [
+          ...new Set(
+            list
+              .filter(
+                (raw: any) =>
+                  !raw?.key?.fromMe && !String(raw?.key?.remoteJid || '').endsWith('@g.us')
+              )
+              .map((raw: any) => normalizeJid(raw?.key?.remoteJid))
+          ),
+        ]
         logEvent('info', {
           scope: 'main',
           event: 'append-stats',
@@ -541,6 +563,7 @@ async function startBot() {
             fromMe,
             groups,
             private: list.length - fromMe - groups,
+            privateSenders,
             recentPrivate: appendCandidates,
             oldest: stamps.length ? Math.min(...stamps) : 0,
             newest: stamps.length ? Math.max(...stamps) : 0,
