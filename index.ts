@@ -279,12 +279,12 @@ async function startBot() {
           event: 'connection-open',
           message: `Conectado como ${sock.user?.id || 'Tensura'}`,
         })
+        const rawTarget = String(botConfig.owner?.[0] || process.env.OWNER_NUMBER || '').trim()
+        const target = rawTarget.includes('@')
+          ? rawTarget
+          : `${rawTarget.replace(/\D/g, '')}@s.whatsapp.net`
         if (!mainTestSent) {
           mainTestSent = true
-          const rawTarget = String(botConfig.owner?.[0] || process.env.OWNER_NUMBER || '').trim()
-          const target = rawTarget.includes('@')
-            ? rawTarget
-            : `${rawTarget.replace(/\D/g, '')}@s.whatsapp.net`
           if (target && !target.startsWith('@')) {
             void sock
               .sendMessage(target, {
@@ -306,6 +306,49 @@ async function startBot() {
                 })
               )
           }
+        }
+        if (target && !target.startsWith('@')) {
+          void (async () => {
+            try {
+              const blocked = await sock.fetchBlocklist()
+              const ownerBlocked = (blocked || []).some(
+                (jid: string) => normalizeJid(jid) === normalizeJid(target)
+              )
+              logEvent('info', {
+                scope: 'main',
+                event: 'blocklist',
+                message: `${(blocked || []).length} número(s) bloqueado(s); owner=${ownerBlocked ? 'sí' : 'no'}.`,
+              })
+              if (ownerBlocked) {
+                await sock.updateBlockStatus(target, 'unblock')
+                logEvent('warn', {
+                  scope: 'main',
+                  event: 'owner-unblocked',
+                  message: 'El owner estaba bloqueado; se desbloqueó automáticamente.',
+                })
+              }
+            } catch (error: any) {
+              logEvent('warn', {
+                scope: 'main',
+                event: 'blocklist-failed',
+                message: error?.message || String(error),
+              })
+            }
+            try {
+              const privacy = await sock.fetchPrivacySettings()
+              logEvent('info', {
+                scope: 'main',
+                event: 'privacy-settings',
+                data: privacy && typeof privacy === 'object' ? privacy : { value: String(privacy) },
+              })
+            } catch (error: any) {
+              logEvent('warn', {
+                scope: 'main',
+                event: 'privacy-failed',
+                message: error?.message || String(error),
+              })
+            }
+          })()
         }
         if (pairingTimer) {
           clearTimeout(pairingTimer)
