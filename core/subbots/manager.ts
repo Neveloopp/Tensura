@@ -364,6 +364,19 @@ export class SubBotManager {
       return
     }
 
+    if (!sock?.authState?.creds?.registered) {
+      const deadline = Date.now() + 10_000
+      while (!sock?.authState?.creds?.registered && Date.now() < deadline) await wait(200)
+      if (!sock?.authState?.creds?.registered) {
+        await this.failPairing(
+          entry,
+          'WhatsApp no confirmó la vinculación. Genera un código o QR nuevo.'
+        )
+        return
+      }
+      await wait(600)
+    }
+
     const name = String(sock?.user?.name || botId)
     const existing = await subBotStore.get(botId)
     if (existing) {
@@ -459,6 +472,7 @@ export class SubBotManager {
       }
       return
     }
+    logSubbot(entry, 'error=none connection-open', 'open', 10_000)
     await this.markOnline(entry, sock)
   }
 
@@ -481,6 +495,7 @@ export class SubBotManager {
         0
     )
     const message = statusFromReason(reason)
+    logSubbot(entry, `error=connection-close code=${reason} ${message}`, 'close', 30_000)
 
     if (!entry.paired) {
       if (reason === DisconnectReason.restartRequired) {
@@ -522,6 +537,7 @@ export class SubBotManager {
 
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
       if (type !== 'notify' || !entry.paired || entry.sock !== sock || entry.stopRequested) return
+      logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
       for (const raw of messages || []) {
         rememberAudioSticker(raw)
         if (!shouldProcessIncoming(sock, raw)) continue
@@ -534,7 +550,12 @@ export class SubBotManager {
             const m = await smsg(sock, raw)
             await handler(sock, m)
           } catch (error: any) {
-            logSubbot(entry, error?.message || error, 'message-error')
+            logSubbot(
+              entry,
+              `error=message-error ${error?.message || error}`,
+              'message-error',
+              10_000
+            )
           }
         })()
       }

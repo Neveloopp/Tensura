@@ -25,6 +25,7 @@ const { subBotManager } = await import(pathToFileURL(managerPath).href)
 
 let healthTimer: NodeJS.Timeout | null = null
 let parentTimer: NodeJS.Timeout | null = null
+let lastHealth = ''
 
 async function main() {
   if (!botId) throw new Error('Falta MULTISERVER_BOT_ID.')
@@ -37,6 +38,13 @@ async function main() {
       .snapshot()
       .then(snapshot => {
         const current = snapshot.bots.find(item => item.botId === botId)
+        const health = `${current?.status || 'missing'}|${current?.connected ? 1 : 0}|${current?.lastError || ''}`
+        if (health !== lastHealth) {
+          lastHealth = health
+          console.log(
+            `[subbot-worker] error=none status=${current?.status || 'missing'} connected=${Boolean(current?.connected)} lastError=${current?.lastError || 'none'}`
+          )
+        }
         if (!current || !current.enabled || current.status === 'error') {
           console.error(
             `[subbot-worker] error: ${botId} dejó de estar activo (status=${current?.status || 'missing'}, enabled=${current?.enabled ?? false}); cerrando worker.`
@@ -76,7 +84,7 @@ process.once('SIGTERM', () => void shutdown())
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
   main().catch(error => {
-    console.error(`[subbot-worker] ${(error as any)?.message || error}`)
+    console.error(`[subbot-worker] error: ${(error as any)?.message || error}`)
     clearInterval(keepAlive)
     process.exit(1)
   })
