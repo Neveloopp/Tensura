@@ -437,7 +437,8 @@ async function startBot() {
     })
 
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
-      if (type !== 'notify') {
+      const isAppend = type === 'append'
+      if (type !== 'notify' && !isAppend) {
         if (messages?.length) {
           logEvent('info', {
             scope: 'main',
@@ -451,12 +452,22 @@ async function startBot() {
       if (messages?.length) {
         logEvent('info', {
           scope: 'main',
-          event: 'messages-received',
-          message: `${messages.length} mensaje(s) entrante(s).`,
+          event: `messages-${String(type || 'unknown')}`,
+          message: `${messages.length} mensaje(s) de tipo ${String(type || 'unknown')}.`,
         })
       }
 
+      let appendCandidates = 0
       for (const raw of messages || []) {
+        if (isAppend) {
+          if (raw?.key?.fromMe) continue
+          const chat = normalizeJid(raw?.key?.remoteJid)
+          if (!chat || chat === 'status@broadcast' || chat.endsWith('@g.us')) continue
+          const stamp =
+            Number((raw?.messageTimestamp as any)?.toNumber?.() ?? raw?.messageTimestamp ?? 0) * 1000
+          if (!stamp || Date.now() - stamp > 15 * 60_000) continue
+          appendCandidates += 1
+        }
         rememberAudioSticker(raw)
         if (!shouldProcessIncoming(sock, raw)) continue
         if (!claimIncoming(raw)) continue
@@ -477,6 +488,13 @@ async function startBot() {
             })
           }
         })()
+      }
+      if (isAppend && appendCandidates) {
+        logEvent('info', {
+          scope: 'main',
+          event: 'append-processed',
+          message: `${appendCandidates} mensaje(s) reciente(s) de historial procesado(s).`,
+        })
       }
     })
 
