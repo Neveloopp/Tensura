@@ -22,6 +22,7 @@ type WebOptions = {
   ownerPhone?: string
   ownerPassword?: string
   removeRemoteBot?: (botId: string) => void | Promise<void>
+  stopRemoteBot?: (botId: string) => void | Promise<void>
 }
 
 type Session = {
@@ -535,8 +536,16 @@ export class SubBotWebServer {
     if (botAction && method === 'POST') {
       if (!this.requireSession(req, res, true)) return
       const botId = botAction[1]
-      if (botAction[2] === 'start') await this.options.manager.startBot(botId, scope)
-      else await this.options.manager.stopBot(botId, scope)
+      if (botAction[2] === 'start') {
+        await this.options.manager.startBot(botId, scope)
+      } else {
+        await this.options.manager.stopBot(botId, scope)
+        try {
+          await this.options.stopRemoteBot?.(botId)
+        } catch (error: any) {
+          console.log(`[web] no se pudo detener el sub bot remoto ${botId}: ${error?.message || error}`)
+        }
+      }
       return json(res, 200, { ok: true, data: await this.options.manager.snapshot(scope) })
     }
 

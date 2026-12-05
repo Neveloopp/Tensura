@@ -478,6 +478,9 @@ installConsoleFilter()
         removeRemoteBot: async botId => {
           if (controller) await controller.removeBot(botId)
         },
+        stopRemoteBot: async botId => {
+          if (controller) await controller.stopBot(botId)
+        },
       })
       console.log(chalk.cyan(`[web] Panel disponible en http://${host}:${port}`))
     } catch (error: any) {
