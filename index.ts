@@ -39,6 +39,7 @@ import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/
 import { startSubBotWebServer } from './core/web/server.ts'
 import { getMultiServerController, stopMultiServerController } from './server/multiserver/service.ts'
 import { multiServerStore } from './server/multiserver/store.ts'
+import { logEvent } from './server/multiserver/logger.ts'
 import { invalidateGroupMeta, normalizeJid } from './core/utils.ts'
 import { installConsoleFilter } from './core/system/consoleFilter.ts'
 
@@ -195,6 +196,7 @@ async function connectionOptions() {
 async function startBot() {
   if (starting) return
   starting = true
+  logEvent('info', { scope: 'main', event: 'connecting', message: 'Iniciando conexión de WhatsApp.' })
 
   try {
     fs.mkdirSync(sessionDir, { recursive: true })
@@ -271,6 +273,11 @@ async function startBot() {
 
       if (connection === 'open') {
         starting = false
+        logEvent('info', {
+          scope: 'main',
+          event: 'connection-open',
+          message: `Conectado como ${sock.user?.id || 'Tensura'}`,
+        })
         if (pairingTimer) {
           clearTimeout(pairingTimer)
           pairingTimer = null
@@ -316,6 +323,12 @@ async function startBot() {
         )
         const pairingFailed = !registered && useCode && [401, 403, 405, 411, 428].includes(reason)
 
+        logEvent(reason ? 'warn' : 'info', {
+          scope: 'main',
+          event: 'connection-close',
+          message: `Conexión cerrada (código ${reason || 'desconocido'}).`,
+        })
+
         if (pairingFailed) {
           console.log(chalk.red('\nWhatsApp rechazó la vinculación. Se eliminó la sesión incompleta; vuelve a iniciar Tensura para generar un código nuevo.'))
           try {
@@ -325,22 +338,42 @@ async function startBot() {
         }
 
         if ([DisconnectReason.loggedOut, DisconnectReason.forbidden, DisconnectReason.badSession].includes(reason)) {
+          logEvent('error', {
+            scope: 'main',
+            event: 'session-invalid',
+            message: 'Sesión cerrada o inválida. Se requiere volver a vincular.',
+          })
           console.log(chalk.red('Sesión cerrada o inválida. Borra la carpeta de sesión y vuelve a vincular.'))
           process.exit(1)
         }
 
         if (reason === DisconnectReason.connectionReplaced) {
-          console.log(chalk.yellow('Otra sesión reemplazó a Tensura. Cierra la otra sesión primero.'))
+          logEvent('warn', {
+            scope: 'main',
+            event: 'connection-replaced',
+            message: 'Otra sesión usó esta cuenta; reintentando en 10 segundos.',
+          })
+          console.log(chalk.yellow('Otra sesión reemplazó a Tensura. Reintentando en 10 segundos...'))
+          setTimeout(() => void startBot(), 10_000)
           return
         }
 
         console.log(chalk.yellow('Conexión perdida. Reconectando en 3 segundos...'))
+        logEvent('info', { scope: 'main', event: 'reconnect', message: 'Reconectando en 3 segundos.' })
         setTimeout(() => void startBot(), 3000)
       }
     })
 
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
       if (type !== 'notify') return
+
+      if (messages?.length) {
+        logEvent('info', {
+          scope: 'main',
+          event: 'messages-received',
+          message: `${messages.length} mensaje(s) entrante(s).`,
+        })
+      }
 
       for (const raw of messages || []) {
         rememberAudioSticker(raw)
@@ -355,6 +388,12 @@ async function startBot() {
             await handler(sock, m)
           } catch (error: any) {
             console.log(chalk.gray(`[mensaje] ${error?.message || error}`))
+            logEvent('error', {
+              scope: 'main',
+              event: 'handler-error',
+              message: error?.message || String(error),
+              error,
+            })
           }
         })()
       }
@@ -398,6 +437,12 @@ async function startBot() {
   } catch (error: any) {
     starting = false
     console.log(chalk.red('Error iniciando Tensura:'), error?.message || error)
+    logEvent('error', {
+      scope: 'main',
+      event: 'start-failed',
+      message: error?.message || String(error),
+      error,
+    })
     setTimeout(() => void startBot(), 5000)
   }
 }
