@@ -431,6 +431,7 @@ export class SubBotManager {
       this.setExternalBot(botId, true)
       void (async () => {
         await this.stopLocalBot(botId).catch(() => undefined)
+        await wait(1500)
         await hook(botId)
       })().catch(error => {
         console.error(
