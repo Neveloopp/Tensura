@@ -5,6 +5,7 @@ import { stdin as input, stdout as output } from 'node:process'
 import { pathToFileURL } from 'node:url'
 import WebSocket from 'ws'
 import { subBotStore, type SubBotRecord } from '../../core/subbots/store.ts'
+import { SUBBOT_SHARED_ENV_KEYS } from '../../core/subbots/sharedEnv.ts'
 import { multiServerStore } from './store.ts'
 import { logEvent } from './logger.ts'
 import {
@@ -767,8 +768,13 @@ export class MultiServerController {
     if (this.runtimes.size && !this.hasOnlineNode()) await this.waitForOnline(5_000)
     let updated = 0
     for (const assignment of [...multiServerStore.assignments()]) {
-      const nextEnv = normalizeEnv({ ...assignment.env, ...shared })
-      if (JSON.stringify(nextEnv) === JSON.stringify(assignment.env)) continue
+      const nextEnv = normalizeEnv(assignment.env)
+      for (const key of SUBBOT_SHARED_ENV_KEYS) delete nextEnv[key]
+      Object.assign(nextEnv, shared)
+      const sameEnv =
+        Object.keys(nextEnv).length === Object.keys(assignment.env).length &&
+        Object.entries(nextEnv).every(([key, value]) => assignment.env[key] === value)
+      if (sameEnv) continue
       const now = new Date().toISOString()
       const saved = multiServerStore.saveAssignment({
         ...assignment,
@@ -1283,7 +1289,9 @@ export class MultiServerController {
   }
 
   private async assignBotInternal(input: AssignBotInput, botId: string): Promise<Assignment> {
-    const env = normalizeEnv({ ...input.env, ...this.sharedEnv })
+    const env = normalizeEnv(input.env)
+    for (const key of SUBBOT_SHARED_ENV_KEYS) delete env[key]
+    Object.assign(env, this.sharedEnv)
     const existing = multiServerStore.getAssignment(botId)
     let record = input.record || (await subBotStore.get(botId).catch(() => null))
     if (!record) record = null
