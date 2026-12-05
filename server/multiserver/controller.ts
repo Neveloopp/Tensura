@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import WebSocket from 'ws'
 import { subBotStore, type SubBotRecord } from '../../core/subbots/store.ts'
 import { multiServerStore } from './store.ts'
+import { logEvent } from './logger.ts'
 import {
   DEFAULT_HEARTBEAT_MS,
   DEFAULT_MAX_BOTS,
@@ -243,6 +244,7 @@ export class MultiServerController {
   private options: ControllerOptions
   private timer: NodeJS.Timeout | null = null
   private maintaining = false
+  private purging = false
   private reconciling = false
   private stopping = false
   private started = false
@@ -252,6 +254,7 @@ export class MultiServerController {
   private pendingAssignments = new Set<string>()
   private localStopped = new Set<string>()
   private assignmentQueues = new Map<string, Promise<unknown>>()
+  private pinnedWaitLog = new Map<string, number>()
 
   constructor(options: Partial<ControllerOptions> = {}) {
     this.options = {
@@ -346,6 +349,39 @@ export class MultiServerController {
       void this.maintain()
     }, this.options.maintainMs)
     this.timer.unref?.()
+    logEvent('info', {
+      scope: 'controller',
+      event: 'started',
+      message: `${this.runtimes.size} nodo(s), ${multiServerStore.assignments().length} sub bot(s) fijos.`,
+    })
+    if (/^(1|true|yes|on)$/i.test(String(process.env.MULTISERVER_PURGE_ORPHANS || ''))) {
+      void (async () => {
+        const enabled = [...this.runtimes.values()].filter(runtime => runtime.config.enabled)
+        const deadline = Date.now() + 45_000
+        while (
+          Date.now() < deadline &&
+          enabled.some(runtime => runtime.status !== 'online' && runtime.status !== 'draining')
+        ) {
+          await wait(500)
+        }
+        if (!this.hasOnlineNode()) {
+          logEvent('error', {
+            scope: 'controller',
+            event: 'purge-on-start-skipped',
+            message: 'No hay nodos online para purgar.',
+          })
+          return
+        }
+        await this.purgeNodes()
+      })().catch(error => {
+        logEvent('error', {
+          scope: 'controller',
+          event: 'purge-on-start-failed',
+          message: toErrorMessage(error),
+          error,
+        })
+      })
+    }
   }
 
   async shutdown(): Promise<void> {
@@ -392,6 +428,13 @@ export class MultiServerController {
       runtime.status = 'online'
       runtime.lastSeenAt = Date.now()
       runtime.reconnectAttempts = 0
+      logEvent('info', {
+        scope: 'controller',
+        event: 'node-online',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        message: `${runtime.config.host}:${runtime.config.port}`,
+      })
     })
 
     socket.on('message', (data: any) => {
@@ -400,6 +443,28 @@ export class MultiServerController {
         const message = JSON.parse(String(data)) as WsAgentMessage
         if (message.type === 'hello' || message.type === 'state') {
           this.applyState(runtime, message.state)
+          return
+        }
+        if (message.type === 'log' && message.entry?.message) {
+          const level =
+            message.entry.level === 'error'
+              ? 'error'
+              : message.entry.level === 'warn'
+                ? 'warn'
+                : 'info'
+          const extra =
+            message.entry.data && typeof message.entry.data === 'object'
+              ? (message.entry.data as Record<string, unknown>)
+              : undefined
+          logEvent(level, {
+            scope: 'agent',
+            event: message.entry.event || 'log',
+            nodeId: runtime.config.id,
+            nodeName: runtime.config.name,
+            botId: message.entry.botId,
+            message: message.entry.message,
+            data: extra,
+          })
         }
       } catch {
       }
@@ -408,12 +473,26 @@ export class MultiServerController {
     socket.on('error', (error: any) => {
       if (runtime.socket !== socket) return
       runtime.lastError = toErrorMessage(error)
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'node-error',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        message: runtime.lastError,
+      })
     })
 
     socket.on('close', () => {
       if (runtime.socket !== socket) return
       runtime.socket = null
       if (runtime.status !== 'offline') runtime.status = 'offline'
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'node-offline',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        message: runtime.lastError || 'sin conexión',
+      })
       if (!this.stopping) this.scheduleReconnect(runtime)
     })
   }
@@ -448,6 +527,14 @@ export class MultiServerController {
             updatedAt: new Date().toISOString(),
             lastError: 'El worker ya no está en el servidor.',
           })
+          logEvent('warn', {
+            scope: 'controller',
+            event: 'worker-missing',
+            nodeId: runtime.config.id,
+            nodeName: runtime.config.name,
+            botId: assignment.botId,
+            message: 'El worker ya no está en el servidor.',
+          })
         }
         continue
       }
@@ -457,6 +544,15 @@ export class MultiServerController {
         status: bot.status,
         updatedAt: new Date().toISOString(),
         lastError: bot.lastError,
+      })
+      const level = bot.status === 'error' ? 'error' : bot.status === 'exited' || bot.status === 'stopped' ? 'warn' : 'info'
+      logEvent(level, {
+        scope: 'controller',
+        event: 'worker-state',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: `${assignment.status} -> ${bot.status}${bot.lastError ? `: ${bot.lastError}` : ''}`,
       })
     }
 
@@ -491,7 +587,24 @@ export class MultiServerController {
         `/bots/${encodeURIComponent(botId)}/stop`
       )
       if (response.state) this.applyState(runtime, response.state)
-    } catch {
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'orphan-stop',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId,
+        message: 'Sub bot sin asignación detenido en el nodo.',
+      })
+    } catch (error) {
+      logEvent('error', {
+        scope: 'controller',
+        event: 'orphan-stop-failed',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId,
+        message: 'No se pudo detener un sub bot sin asignación.',
+        error,
+      })
     } finally {
       setTimeout(() => this.stoppingOrphans.delete(key), 15_000).unref?.()
     }
@@ -577,7 +690,7 @@ export class MultiServerController {
   }
 
   async reconcileExistingBots(): Promise<number> {
-    if (!this.options.autoImport || this.reconciling || this.stopping) return 0
+    if (!this.options.autoImport || this.reconciling || this.stopping || this.purging) return 0
     if (!this.hasOnlineNode() && this.runtimes.size && !this.lastReconcileAt) {
       await this.waitForOnline(5_000)
     }
@@ -607,17 +720,32 @@ export class MultiServerController {
           await this.assignBot({ botId: record.botId, name: record.name })
           this.failedImports.delete(record.botId)
           assigned += 1
+          logEvent('info', {
+            scope: 'controller',
+            event: 'auto-import',
+            botId: record.botId,
+            message: 'Sub bot habilitado importado y fijado a un nodo.',
+          })
         } catch (error) {
           this.failedImports.set(record.botId, Date.now())
           const message = toErrorMessage(error)
           if (this.localStopped.has(record.botId) && this.shouldKeepLocalStopped(error)) {
             await this.options.hooks.setExternalBot?.(record.botId, true)
-            console.log(
-              `[multiserver] no se pudo mover ${record.botId}: ${message} · se mantiene detenido en local`
-            )
+            logEvent('warn', {
+              scope: 'controller',
+              event: 'auto-import-wait',
+              botId: record.botId,
+              message: `No se pudo asignar (${message}); queda detenido y se reintentará en remoto.`,
+            })
           } else {
             await this.fallbackLocalBot(record)
-            console.log(`[multiserver] no se pudo mover ${record.botId}: ${message}`)
+            logEvent('error', {
+              scope: 'controller',
+              event: 'auto-import-failed',
+              botId: record.botId,
+              message,
+              error,
+            })
           }
         }
       }
@@ -635,13 +763,31 @@ export class MultiServerController {
   }
 
   private async restartOnCurrent(assignment: Assignment, runtime: NodeRuntime): Promise<boolean> {
-    await this.exportAssignmentSession(assignment)
+    const exported = await this.exportAssignmentSession(assignment)
+    if (!exported) {
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'session-export-failed',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: 'No se pudo exportar la sesión antes de reiniciar en el mismo nodo.',
+      })
+    }
     const record = await subBotStore.get(assignment.botId).catch(() => null)
     if (!record?.enabled) {
       await this.stopRemoteAssignment(assignment)
       multiServerStore.removeAssignment(assignment.botId)
       this.localStopped.delete(assignment.botId)
       await this.options.hooks.setExternalBot?.(assignment.botId, false)
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'restart-skipped-disabled',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: 'El sub bot está deshabilitado; no se reinicia.',
+      })
       return false
     }
     multiServerStore.removeAssignment(assignment.botId)
@@ -652,9 +798,32 @@ export class MultiServerController {
         env: assignment.env,
         nodeId: runtime.config.id,
       })
+      logEvent('info', {
+        scope: 'controller',
+        event: 'restart-same-node',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: 'Sub bot reiniciado en el mismo nodo (fijo).',
+      })
       return true
-    } catch {
-      multiServerStore.removeAssignment(assignment.botId)
+    } catch (error) {
+      const now = new Date().toISOString()
+      multiServerStore.saveAssignment({
+        ...assignment,
+        status: 'exited',
+        updatedAt: now,
+        lastError: toErrorMessage(error),
+      })
+      logEvent('error', {
+        scope: 'controller',
+        event: 'restart-same-node-failed',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: 'No se pudo reiniciar en el mismo nodo; se reintentará ahí.',
+        error,
+      })
       return false
     }
   }
@@ -663,7 +832,13 @@ export class MultiServerController {
     for (const assignment of multiServerStore.assignments()) {
       const runtime = this.runtimes.get(assignment.nodeId)
       if (!runtime) {
-        await this.relocate(assignment, undefined, true)
+        logEvent('error', {
+          scope: 'controller',
+          event: 'pinned-node-missing',
+          nodeId: assignment.nodeId,
+          botId: assignment.botId,
+          message: 'El nodo fijo del sub bot ya no existe; no se mueve automáticamente.',
+        })
         continue
       }
       const exited = assignment.status === 'exited' || assignment.status === 'error'
@@ -682,18 +857,39 @@ export class MultiServerController {
         await this.restartOnCurrent(assignment, runtime)
         continue
       }
-      if (
-        runtime.status === 'offline' ||
-        runtime.status === 'error' ||
-        runtime.status === 'draining'
-      ) {
-        await this.relocate(assignment, undefined, true)
+      if (runtime.status === 'offline' || runtime.status === 'error') {
+        this.logPinnedWait(assignment, runtime, 'offline')
+        continue
+      }
+      if (runtime.status === 'draining') {
+        this.logPinnedWait(assignment, runtime, 'draining')
         continue
       }
       if (exited && !this.coolingDown(assignment)) {
-        await this.relocate(assignment, undefined, false)
+        this.logPinnedWait(assignment, runtime, 'capacity')
       }
     }
+  }
+
+  private logPinnedWait(assignment: Assignment, runtime: NodeRuntime, reason: string) {
+    const key = `${assignment.botId}:${reason}`
+    const now = Date.now()
+    const last = this.pinnedWaitLog.get(key) || 0
+    if (now - last < 300_000) return
+    this.pinnedWaitLog.set(key, now)
+    logEvent('warn', {
+      scope: 'controller',
+      event: `pinned-${reason}`,
+      nodeId: runtime.config.id,
+      nodeName: runtime.config.name,
+      botId: assignment.botId,
+      message:
+        reason === 'offline'
+          ? 'El nodo fijo está sin conexión; el sub bot espera ahí y no se mueve.'
+          : reason === 'draining'
+            ? 'El nodo fijo está drenando; el sub bot espera ahí y no se mueve.'
+            : 'El nodo fijo no tiene capacidad ahora; el sub bot se reintentará ahí.',
+    })
   }
 
   private async retireBrokenAssignment(assignment: Assignment): Promise<void> {
@@ -713,7 +909,7 @@ export class MultiServerController {
   }
 
   private async maintain() {
-    if (this.maintaining || this.stopping) return
+    if (this.maintaining || this.stopping || this.purging) return
     this.maintaining = true
     try {
       for (const runtime of this.runtimes.values()) {
@@ -947,6 +1143,7 @@ export class MultiServerController {
   }
 
   private shouldKeepLocalStopped(error: unknown): boolean {
+    if (multiServerStore.nodes().some(node => node.enabled)) return true
     if (!this.hasOnlineNode()) return false
     const message = toErrorMessage(error).toLowerCase()
     return (
@@ -1035,22 +1232,21 @@ export class MultiServerController {
       multiServerStore.removeAssignment(botId)
     }
 
-    let session = input.session || null
     const name = String(input.name || record?.name || botId).trim().slice(0, 80) || botId
+    const localRecord = await this.prepareLocalBot(botId)
+    let session = input.session || null
+    if (!session) {
+      const sessionId = record?.sessionId || localRecord?.sessionId
+      if (!sessionId) {
+        throw new Error('La sesión del sub bot no existe en el servidor principal.')
+      }
+      session = await readLocalSession(sessionId)
+    }
     const candidates = await this.chooseCandidates(
       'No hay servidores con recursos disponibles.',
       input.nodeId,
       Boolean(record)
     )
-    const localRecord = await this.prepareLocalBot(botId)
-    if (!session) {
-      const sessionId = record?.sessionId || localRecord?.sessionId
-      if (!sessionId) {
-        await this.fallbackLocalBot(localRecord)
-        throw new Error('La sesión del sub bot no existe en el servidor principal.')
-      }
-      session = await readLocalSession(sessionId)
-    }
     let lastError: unknown = null
     this.pendingAssignments.add(botId)
     try {
@@ -1079,6 +1275,18 @@ export class MultiServerController {
           const saved = multiServerStore.saveAssignment(assignment)
           this.localStopped.add(botId)
           if (response.state) this.applyState(target, response.state)
+          logEvent('info', {
+            scope: 'controller',
+            event: 'assign',
+            nodeId: target.config.id,
+            nodeName: target.config.name,
+            botId,
+            message: `Sub bot fijado en ${target.config.name}.`,
+            data: {
+              score: nodeScore(target.state, target.config),
+              candidates: candidates.map(item => item.config.name),
+            },
+          })
           return saved
         } catch (error) {
           lastError = error
@@ -1105,6 +1313,14 @@ export class MultiServerController {
                 lastError: remoteBot.lastError || null,
               })
               this.localStopped.add(botId)
+              logEvent('info', {
+                scope: 'controller',
+                event: 'assign-recovered',
+                nodeId: target.config.id,
+                nodeName: target.config.name,
+                botId,
+                message: 'Sub bot confirmado en el nodo tras un error de asignación.',
+              })
               return saved
             }
           } catch {
@@ -1115,8 +1331,21 @@ export class MultiServerController {
       this.pendingAssignments.delete(botId)
     }
     const message = toErrorMessage(lastError || 'No se pudo asignar el sub bot.')
+    logEvent('error', {
+      scope: 'controller',
+      event: 'assign-failed',
+      botId,
+      message,
+      error: lastError,
+    })
     if (this.localStopped.has(botId) && this.shouldKeepLocalStopped(lastError)) {
       await this.options.hooks.setExternalBot?.(botId, true)
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'kept-remote-stopped',
+        botId,
+        message: 'Sin nodo disponible; el sub bot queda detenido y se reintentará en remoto.',
+      })
     } else {
       if (!localRecord) await this.options.hooks.setExternalBot?.(botId, false)
       await this.fallbackLocalBot(localRecord)
@@ -1151,13 +1380,36 @@ export class MultiServerController {
       this.failedImports.delete(id)
       if (!assignment) {
         await this.options.hooks.setExternalBot?.(id, false)
+        logEvent('warn', {
+          scope: 'controller',
+          event: 'remove-no-assignment',
+          botId: id,
+          message: 'Se eliminó el sub bot local; no tenía asignación remota.',
+        })
         return false
       }
-      if (!(await this.deleteRemoteAssignment(assignment))) {
-        await this.stopRemoteAssignment(assignment)
+      const deleted = await this.deleteRemoteAssignment(assignment)
+      if (!deleted) {
+        const stopped = await this.stopRemoteAssignment(assignment)
+        logEvent('warn', {
+          scope: 'controller',
+          event: 'remove-remote-delete-failed',
+          nodeId: assignment.nodeId,
+          botId: id,
+          message: stopped
+            ? 'No se pudo borrar el registro remoto; se detuvo el worker.'
+            : 'No se pudo borrar ni detener el registro remoto.',
+        })
       }
       multiServerStore.removeAssignment(id)
       await this.options.hooks.setExternalBot?.(id, false)
+      logEvent('info', {
+        scope: 'controller',
+        event: 'remove',
+        nodeId: assignment.nodeId,
+        botId: id,
+        message: deleted ? 'Sub bot eliminado del nodo y del principal.' : 'Sub bot eliminado del principal.',
+      })
       return true
     })
   }
@@ -1262,6 +1514,7 @@ export class MultiServerController {
   }
 
   private async rebalanceInternal(force: boolean): Promise<number> {
+    if (!force && !this.options.autoRebalance) return 0
     let moved = 0
     for (const runtime of this.runtimes.values()) {
       if (!runtime.config.enabled || runtime.status !== 'online') continue
@@ -1313,6 +1566,58 @@ export class MultiServerController {
       }
     }
     return moved
+  }
+
+  async purgeNodes(): Promise<
+    Array<{ node: string; ok: boolean; purged: number; error?: string }>
+  > {
+    this.purging = true
+    try {
+    const results: Array<{ node: string; ok: boolean; purged: number; error?: string }> = []
+    const purgedNodes = new Set<string>()
+    for (const runtime of this.runtimes.values()) {
+      if (!runtime.config.enabled) continue
+      if (runtime.status !== 'online' && runtime.status !== 'draining') {
+        results.push({ node: runtime.config.name, ok: false, purged: 0, error: 'sin conexión' })
+        continue
+      }
+      try {
+        const response = await this.agentRequest(
+          runtime.config,
+          'POST',
+          '/purge',
+          undefined,
+          120_000
+        )
+        if (response?.state) this.applyState(runtime, response.state)
+        purgedNodes.add(runtime.config.id)
+        results.push({
+          node: runtime.config.name,
+          ok: true,
+          purged: Number(response?.purged || 0),
+        })
+      } catch (error) {
+        results.push({
+          node: runtime.config.name,
+          ok: false,
+          purged: 0,
+          error: toErrorMessage(error),
+        })
+      }
+    }
+    for (const assignment of multiServerStore.assignments()) {
+      if (purgedNodes.has(assignment.nodeId)) multiServerStore.removeAssignment(assignment.botId)
+    }
+    logEvent('warn', {
+      scope: 'controller',
+      event: 'purge-nodes',
+      message: `Purga remota: ${results.filter(item => item.ok).length}/${results.length} nodo(s).`,
+      data: { results },
+    })
+    return results
+    } finally {
+      this.purging = false
+    }
   }
 
   async syncNodes(): Promise<

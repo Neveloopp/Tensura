@@ -79,6 +79,10 @@ const DATA_ROOT = path.resolve(
   BOT_ROOT,
   process.env.MULTISERVER_DATA_ROOT || path.join('database', 'multiserver-bots')
 )
+const LOG_ROOT = path.resolve(
+  BOT_ROOT,
+  process.env.MULTISERVER_LOG_DIR || path.join('database', 'logs')
+)
 const SESSION_MAX_BYTES = Math.round(
   toNumber(process.env.MULTISERVER_SESSION_MAX_MB, DEFAULT_SESSION_MAX_BYTES / 1_000_000, 1, 256) *
     1_000_000
@@ -435,6 +439,9 @@ export class MultiServerAgent {
       void this.broadcastState()
     }, this.options.heartbeatMs)
     this.heartbeatTimer.unref?.()
+    this.writeLog('info', 'agent-started', {
+      message: `Agente escuchando en ${this.options.host}:${this.options.port}.`,
+    })
 
     return {
       host: this.options.host,
@@ -515,6 +522,34 @@ export class MultiServerAgent {
       socket.send(JSON.stringify(value))
     } catch {
     }
+  }
+
+  private writeLog(
+    level: 'info' | 'warn' | 'error',
+    event: string,
+    fields: Record<string, unknown> = {},
+    toConsole = true
+  ) {
+    const entry = {
+      at: new Date().toISOString(),
+      level,
+      scope: 'agent',
+      event,
+      nodeId: this.nodeId,
+      nodeName: this.nodeName,
+      ...fields,
+    }
+    try {
+      const day = entry.at.slice(0, 10)
+      fs.mkdirSync(LOG_ROOT, { recursive: true })
+      fs.appendFileSync(path.join(LOG_ROOT, `agent-${day}.log`), `${JSON.stringify(entry)}\n`, 'utf8')
+    } catch {
+    }
+    if (toConsole) {
+      const message = fields.message ? `: ${String(fields.message)}` : ''
+      console.log(`[multiserver] ${level} ${event}${message}`)
+    }
+    for (const socket of this.clients) this.send(socket, { type: 'log', entry })
   }
 
   private async broadcastState() {
@@ -669,12 +704,38 @@ export class MultiServerAgent {
       if (method === 'POST' && url.pathname === '/drain') {
         const body = await readJson(req)
         this.drain = toBoolean(body.drain, true)
+        this.writeLog('warn', 'drain', {
+          message: this.drain ? 'Nodo en mantenimiento.' : 'Nodo fuera de mantenimiento.',
+        })
         return json(res, 200, { ok: true, drain: this.drain, state: await this.state() })
+      }
+
+      if (method === 'POST' && url.pathname === '/purge') {
+        const purged = await this.enqueueAssign(async () => {
+          const ids = [...this.bots.keys()]
+          for (const id of ids) await this.stopBotUnlocked(id)
+          this.bots.clear()
+          await fs.promises.rm(DATA_ROOT, { recursive: true, force: true })
+          await fs.promises.rm(SESSION_ROOT, { recursive: true, force: true })
+          await fs.promises.mkdir(DATA_ROOT, { recursive: true })
+          await fs.promises.mkdir(SESSION_ROOT, { recursive: true })
+          return ids.length
+        })
+        this.writeLog('warn', 'purge', {
+          message: `Purga completa: ${purged} sub bot(s), datos y sesiones eliminados.`,
+        })
+        return json(res, 200, { ok: true, purged, state: await this.state() })
       }
 
       return json(res, 404, { ok: false, error: 'Ruta no encontrada.' })
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500
+      this.writeLog(status >= 500 ? 'error' : 'warn', 'http-error', {
+        status,
+        method: req.method,
+        path: req.url,
+        message: toErrorMessage(error),
+      })
       return json(res, status, { ok: false, error: toErrorMessage(error) })
     }
   }
@@ -769,9 +830,10 @@ export class MultiServerAgent {
         }
       }
 
-      console.log(
-        `[multiserver] sync: ${changed.length} archivo(s), ${restarted}/${saved.length} sub bot(s) reiniciados.`
-      )
+      this.writeLog('info', 'sync', {
+        message: `Sync: ${changed.length} archivo(s), ${restarted}/${saved.length} sub bot(s) reiniciados.`,
+        errors,
+      })
       return {
         changed,
         restarted,
@@ -901,6 +963,11 @@ export class MultiServerAgent {
     bot.status = 'starting'
     bot.exitCode = null
     bot.lastError = null
+    this.writeLog('info', 'bot-start', {
+      botId,
+      pid: bot.pid,
+      message: `Worker iniciado en ${this.nodeName}.`,
+    })
 
     child.stdout?.on('data', chunk => this.log(botId, String(chunk)))
     child.stderr?.on('data', chunk => this.log(botId, String(chunk)))
@@ -926,6 +993,13 @@ export class MultiServerAgent {
       if (previous && previous.line === line && now - previous.at < 30_000) continue
       this.lastLog.set(botId, { line, at: now })
       console.log(`[subbot:${botId}] ${line}`)
+      if (
+        /error|failed|invalid|exception|conflict|logged out|connection closed|stream errored|401|403|440|rate.?limit/i.test(
+          line
+        )
+      ) {
+        this.writeLog('warn', 'bot-output', { botId, message: line }, false)
+      }
     }
   }
 
@@ -936,21 +1010,47 @@ export class MultiServerAgent {
     bot.stoppedAt = new Date().toISOString()
     if (bot.intentionalStop || this.stopping) {
       bot.status = 'stopped'
+      this.writeLog('info', 'bot-stopped', {
+        botId: bot.input.botId,
+        code,
+        signal,
+        message: 'Worker detenido de forma intencional.',
+      })
       return
     }
     if (code === SUBBOT_FATAL_EXIT_CODE) {
       bot.status = 'error'
       bot.lastError = 'WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.'
+      this.writeLog('error', 'bot-fatal', {
+        botId: bot.input.botId,
+        code,
+        signal,
+        message: bot.lastError,
+      })
       return
     }
     if (bot.restarts >= 3) {
       bot.status = 'error'
       bot.lastError = `El proceso terminó (${code ?? signal ?? 'sin código'}).`
+      this.writeLog('error', 'bot-exit', {
+        botId: bot.input.botId,
+        code,
+        signal,
+        restarts: bot.restarts,
+        message: bot.lastError,
+      })
       return
     }
     bot.restarts += 1
     bot.status = 'starting'
     bot.lastError = `Reiniciando tras salida (${code ?? signal ?? 'sin código'}).`
+    this.writeLog('warn', 'bot-restart', {
+      botId: bot.input.botId,
+      code,
+      signal,
+      restarts: bot.restarts,
+      message: bot.lastError,
+    })
     bot.restartTimer = setTimeout(() => {
       bot.restartTimer = null
       if (!this.stopping && !bot.intentionalStop) this.spawnBot(bot)
@@ -999,12 +1099,14 @@ export class MultiServerAgent {
     bot.restartTimer = null
     if (!bot.child) {
       this.bots.delete(id)
+      this.writeLog('info', 'bot-stop', { botId: id, message: 'Sub bot detenido (sin proceso).' })
       return true
     }
     bot.status = 'stopping'
     await this.waitForExit(bot, 6_000)
     bot.stoppedAt = new Date().toISOString()
     this.bots.delete(id)
+    this.writeLog('info', 'bot-stop', { botId: id, message: 'Sub bot detenido.' })
     return true
   }
 

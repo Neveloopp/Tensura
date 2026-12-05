@@ -437,6 +437,10 @@ installConsoleFilter()
       startLocalBot: botId => subBotManager.startBot(botId).then(() => undefined),
       disableLocalBot: botId => subBotManager.stopBot(botId).then(() => undefined),
     })
+    subBotManager.setPairedHook(async botId => {
+      if (!controller) return
+      await controller.assignBot({ botId })
+    })
     const imported = await controller.reconcileExistingBots()
     console.log(
       chalk.cyan(

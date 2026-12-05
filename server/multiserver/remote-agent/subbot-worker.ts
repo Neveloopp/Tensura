@@ -38,6 +38,9 @@ async function main() {
       .then(snapshot => {
         const current = snapshot.bots.find(item => item.botId === botId)
         if (!current || !current.enabled || current.status === 'error') {
+          console.error(
+            `[subbot-worker] error: ${botId} dejó de estar activo (status=${current?.status || 'missing'}, enabled=${current?.enabled ?? false}); cerrando worker.`
+          )
           return shutdown(SUBBOT_FATAL_EXIT_CODE)
         }
       })

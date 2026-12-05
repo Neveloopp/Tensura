@@ -175,10 +175,23 @@ export type AgentAssignInput = {
   session?: SessionBundle
 }
 
+export type WsLogEntry = {
+  at: string
+  level: 'info' | 'warn' | 'error'
+  scope: string
+  event: string
+  nodeId?: string
+  nodeName?: string
+  botId?: string
+  message?: string
+  data?: unknown
+}
+
 export type WsAgentMessage =
   | { type: 'hello'; state: AgentState }
   | { type: 'state'; state: AgentState }
   | { type: 'pong'; at: string }
+  | { type: 'log'; entry: WsLogEntry }
 
 export type WsControllerMessage =
   | { type: 'ping'; at: string }

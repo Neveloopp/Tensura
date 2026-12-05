@@ -140,6 +140,7 @@ export class SubBotManager {
   private pending = new Map<string, Entry>()
   private completed = new Map<string, { botId: string; at: number }>()
   private external = new Set<string>()
+  private pairedHook: ((botId: string) => void | Promise<void>) | null = null
   private version: [number, number, number] | null = null
   private supervisorTimer: NodeJS.Timeout | null = null
   private supervisorPaused = false
@@ -169,6 +170,10 @@ export class SubBotManager {
     if (!id) return
     if (external) this.external.add(id)
     else this.external.delete(id)
+  }
+
+  setPairedHook(hook: ((botId: string) => void | Promise<void>) | null) {
+    this.pairedHook = hook
   }
 
   isExternalBot(botId: string): boolean {
@@ -421,7 +426,18 @@ export class SubBotManager {
     this.pending.delete(entry.sessionId)
     this.instances.set(botId, entry)
     this.completed.set(entry.sessionId, { botId, at: Date.now() })
-    if (entry.sock === sock && !entry.stopRequested) {
+    const hook = this.pairedHook
+    if (hook) {
+      this.setExternalBot(botId, true)
+      void (async () => {
+        await this.stopLocalBot(botId).catch(() => undefined)
+        await hook(botId)
+      })().catch(error => {
+        console.error(
+          `[subbot:${botId}] no se pudo asignar al multiserver: ${(error as any)?.message || error}`
+        )
+      })
+    } else if (entry.sock === sock && !entry.stopRequested) {
       await this.markOnline(entry, sock)
     }
   }
