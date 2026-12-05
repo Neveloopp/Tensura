@@ -47,6 +47,7 @@ let useCode = false
 let phoneNumber = ''
 let starting = false
 let mainTestSent = false
+let mainProbeSent = false
 let schedulerTimer: any = null
 let webServer: Awaited<ReturnType<typeof startSubBotWebServer>> | null = null
 let servicesStopped = false
@@ -64,7 +65,16 @@ async function stopServices() {
 }
 
 const sessionDir = path.resolve(botConfig.sessionName)
-const logger = pino({ level: 'silent' })
+const baileysLogDir = path.resolve('database', 'logs')
+fs.mkdirSync(baileysLogDir, { recursive: true })
+const baileysLogFile = path.join(
+  baileysLogDir,
+  `baileys-main-${new Date().toISOString().slice(0, 10)}.log`
+)
+const logger = pino(
+  { level: 'warn' },
+  pino.destination({ dest: baileysLogFile, sync: true })
+)
 
 function banner() {
   console.clear()
@@ -307,6 +317,29 @@ async function startBot() {
               )
           }
         }
+        if (!mainProbeSent) {
+          const probeBot = multiServerStore.assignments().slice(-1)[0]?.botId
+          if (probeBot) {
+            mainProbeSent = true
+            const probeJid = `${String(probeBot).replace(/\D/g, '')}@s.whatsapp.net`
+            void sock
+              .sendMessage(probeJid, { text: 'menu' })
+              .then(() =>
+                logEvent('info', {
+                  scope: 'main',
+                  event: 'probe-sent',
+                  message: `Prueba de recepción enviada a ${probeJid}.`,
+                })
+              )
+              .catch((error: any) =>
+                logEvent('warn', {
+                  scope: 'main',
+                  event: 'probe-failed',
+                  message: error?.message || String(error),
+                })
+              )
+          }
+        }
         if (target && !target.startsWith('@')) {
           void (async () => {
             try {
@@ -488,6 +521,31 @@ async function startBot() {
             })
           }
         })()
+      }
+      if (isAppend) {
+        const list = messages || []
+        const stamps = list
+          .map((raw: any) =>
+            Number((raw?.messageTimestamp as any)?.toNumber?.() ?? raw?.messageTimestamp ?? 0)
+          )
+          .filter((stamp: number) => stamp > 0)
+        const fromMe = list.filter((raw: any) => raw?.key?.fromMe).length
+        const groups = list.filter((raw: any) =>
+          String(raw?.key?.remoteJid || '').endsWith('@g.us')
+        ).length
+        logEvent('info', {
+          scope: 'main',
+          event: 'append-stats',
+          data: {
+            total: list.length,
+            fromMe,
+            groups,
+            private: list.length - fromMe - groups,
+            recentPrivate: appendCandidates,
+            oldest: stamps.length ? Math.min(...stamps) : 0,
+            newest: stamps.length ? Math.max(...stamps) : 0,
+          },
+        })
       }
       if (isAppend && appendCandidates) {
         logEvent('info', {
