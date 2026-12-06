@@ -103,7 +103,7 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 function isPermanentBotError(value: unknown): boolean {
   const text = String(value || '').toLowerCase()
   if (!text) return false
-  return /(deshabilitó|volver a vincular|cerrada desde whatsapp|rechazó esta sesión|sesión de whatsapp no es válida|no es válida|reemplazó a este sub bot|logged out|forbidden|bad session|connection replaced|sesión de este sub bot no existe)/i.test(
+  return /(deshabilitó|volver a vincular|cerrada desde whatsapp|rechazó esta sesión|logged out|forbidden|sesión de este sub bot no existe)/i.test(
     text
   )
 }
@@ -256,6 +256,7 @@ export class MultiServerController {
   private localStopped = new Set<string>()
   private assignmentQueues = new Map<string, Promise<unknown>>()
   private pinnedWaitLog = new Map<string, number>()
+  private heldAssignments = new Set<string>()
   private sharedEnv: Record<string, string> = {}
 
   constructor(options: Partial<ControllerOptions> = {}) {
@@ -947,7 +948,7 @@ export class MultiServerController {
       }
       const exited = assignment.status === 'exited' || assignment.status === 'error'
       if (exited && isPermanentBotError(assignment.lastError)) {
-        await this.retireBrokenAssignment(assignment)
+        await this.holdBrokenAssignment(assignment)
         continue
       }
       if (
@@ -996,20 +997,19 @@ export class MultiServerController {
     })
   }
 
-  private async retireBrokenAssignment(assignment: Assignment): Promise<void> {
-    const message = assignment.lastError || 'La sesión del sub bot no es válida.'
-    await this.stopRemoteAssignment(assignment)
-    multiServerStore.removeAssignment(assignment.botId)
-    this.pendingAssignments.delete(assignment.botId)
-    this.localStopped.delete(assignment.botId)
-    this.failedImports.delete(assignment.botId)
+  private async holdBrokenAssignment(assignment: Assignment): Promise<void> {
+    const message = assignment.lastError || 'La sesión del sub bot requiere re-vinculación.'
     await subBotStore.markError(assignment.botId, message).catch(() => undefined)
-    await subBotStore.setEnabled(assignment.botId, false).catch(() => undefined)
-    await Promise.resolve(this.options.hooks.disableLocalBot?.(assignment.botId)).catch(
-      () => undefined
-    )
-    await this.options.hooks.setExternalBot?.(assignment.botId, false)
-    console.log(`[multiserver] ${assignment.botId} detenido: ${message}`)
+    if (this.heldAssignments.has(assignment.botId)) return
+    this.heldAssignments.add(assignment.botId)
+    logEvent('warn', {
+      scope: 'controller',
+      event: 'held',
+      nodeId: assignment.nodeId,
+      botId: assignment.botId,
+      message:
+        'Se conserva la asignación y la sesión. El sub bot requiere re-vinculación para volver a responder.',
+    })
   }
 
   private async maintain() {
@@ -1289,6 +1289,7 @@ export class MultiServerController {
   }
 
   private async assignBotInternal(input: AssignBotInput, botId: string): Promise<Assignment> {
+    this.heldAssignments.delete(botId)
     const env = normalizeEnv(input.env)
     for (const key of SUBBOT_SHARED_ENV_KEYS) delete env[key]
     Object.assign(env, this.sharedEnv)
@@ -1533,6 +1534,7 @@ export class MultiServerController {
         `/bots/${encodeURIComponent(id)}/restart`
       )
       if (response.state) this.applyState(runtime, response.state)
+      this.heldAssignments.delete(id)
       return true
     })
   }
@@ -1726,13 +1728,14 @@ export class MultiServerController {
     }
   }
 
-  async syncNodes(): Promise<
+  async syncNodes(restart = true): Promise<
     Array<{
       node: string
       ok: boolean
       changed: number
       restarted: number
       agentRestartRequired: boolean
+      restartRequired: boolean
       errors: string[]
       installError: string | null
       message: string
@@ -1744,6 +1747,7 @@ export class MultiServerController {
       changed: number
       restarted: number
       agentRestartRequired: boolean
+      restartRequired: boolean
       errors: string[]
       installError: string | null
       message: string
@@ -1755,7 +1759,7 @@ export class MultiServerController {
         const response = await this.agentRequest(
           runtime.config,
           'POST',
-          '/sync',
+          `/sync?restart=${restart ? '1' : '0'}`,
           undefined,
           300_000
         )
@@ -1769,6 +1773,7 @@ export class MultiServerController {
           changed: Array.isArray(response?.changed) ? response.changed.length : 0,
           restarted: Number(response?.restarted || 0),
           agentRestartRequired: Boolean(response?.agentRestartRequired),
+          restartRequired: Boolean(response?.restartRequired),
           errors,
           installError: response?.installError ? String(response.installError) : null,
           message: String(response?.output || '').slice(0, 300),
@@ -1780,6 +1785,7 @@ export class MultiServerController {
           changed: 0,
           restarted: 0,
           agentRestartRequired: false,
+          restartRequired: false,
           errors: [toErrorMessage(error)],
           installError: null,
           message: '',

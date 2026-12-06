@@ -69,6 +69,7 @@ type ManagedBot = {
   restartTimer: NodeJS.Timeout | null
 }
 
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 const AGENT_DIR = path.dirname(fileURLToPath(import.meta.url))
 const BOT_ROOT = path.resolve(process.env.MULTISERVER_BOT_ROOT || process.cwd())
 const SESSION_ROOT = path.resolve(
@@ -639,7 +640,8 @@ export class MultiServerAgent {
       }
 
       if (method === 'POST' && url.pathname === '/sync') {
-        return json(res, 200, { ok: true, ...(await this.syncCode()) })
+        const restart = toBoolean(url.searchParams.get('restart'), true)
+        return json(res, 200, { ok: true, ...(await this.syncCode(restart)) })
       }
 
       if (method === 'POST' && url.pathname === '/assign') {
@@ -740,12 +742,13 @@ export class MultiServerAgent {
     }
   }
 
-  async syncCode(): Promise<{
+  async syncCode(restart = true): Promise<{
     changed: string[]
     restarted: number
     errors: string[]
     installError: string | null
     agentRestartRequired: boolean
+    restartRequired: boolean
     output: string
     state: AgentState
   }> {
@@ -778,13 +781,15 @@ export class MultiServerAgent {
           file === 'start.sh' ||
           /(^|\/)(package-lock\.json|package\.json)$/.test(file)
       )
-      if (!codeChanged && !needsInstall) {
+      const restartRequired = codeChanged || needsInstall
+      if (!restartRequired) {
         return {
           changed,
           restarted: 0,
           errors: [],
           installError: null,
           agentRestartRequired,
+          restartRequired,
           output: String(pull.stdout || '').trim().slice(0, 500),
           state: await this.state(),
         }
@@ -798,7 +803,6 @@ export class MultiServerAgent {
         },
         record: bot.record,
       }))
-      for (const bot of saved) await this.stopBotUnlocked(bot.input.botId)
 
       let installError: string | null = null
       if (needsInstall) {
@@ -811,27 +815,37 @@ export class MultiServerAgent {
 
       let restarted = 0
       const errors: string[] = []
-      for (const bot of saved) {
-        try {
-          const record = bot.record || (await this.readRecord(bot.input.botId))
-          if (this.realBotRuntime() && !record) {
-            throw new Error('Falta el registro del sub bot para reiniciarlo.')
+      if (restart) {
+        for (const bot of saved) {
+          try {
+            const record = bot.record || (await this.readRecord(bot.input.botId))
+            if (this.realBotRuntime() && !record) {
+              throw new Error('Falta el registro del sub bot para reiniciarlo.')
+            }
+            await this.stopBotUnlocked(bot.input.botId)
+            await sleep(300)
+            const input: AgentAssignInput = {
+              botId: bot.input.botId,
+              name: bot.input.name,
+              env: bot.input.env,
+              record: record || undefined,
+            }
+            await this.assign(input)
+            restarted += 1
+            const deadline = Date.now() + 10_000
+            while (Date.now() < deadline) {
+              const managed = this.bots.get(bot.input.botId)
+              if (!managed || managed.status === 'running' || managed.status === 'error') break
+              await sleep(250)
+            }
+          } catch (error) {
+            errors.push(`${bot.input.botId}: ${toErrorMessage(error)}`)
           }
-          const input: AgentAssignInput = {
-            botId: bot.input.botId,
-            name: bot.input.name,
-            env: bot.input.env,
-            record: record || undefined,
-          }
-          await this.assign(input)
-          restarted += 1
-        } catch (error) {
-          errors.push(`${bot.input.botId}: ${toErrorMessage(error)}`)
         }
       }
 
       this.writeLog('info', 'sync', {
-        message: `Sync: ${changed.length} archivo(s), ${restarted}/${saved.length} sub bot(s) reiniciados.`,
+        message: `Sync: ${changed.length} archivo(s), ${restarted}/${saved.length} sub bot(s) reiniciados uno por uno${restart ? '' : ' (reinicio omitido)'}.`,
         errors,
       })
       return {
@@ -840,6 +854,7 @@ export class MultiServerAgent {
         errors,
         installError,
         agentRestartRequired,
+        restartRequired,
         output: [pull.stdout, pull.stderr]
           .map(value => String(value || '').trim())
           .filter(Boolean)

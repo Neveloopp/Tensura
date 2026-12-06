@@ -127,11 +127,7 @@ function statusFromReason(reason: number): string {
 }
 
 function fatalReason(reason: number): boolean {
-  return [
-    DisconnectReason.loggedOut,
-    DisconnectReason.forbidden,
-    DisconnectReason.connectionReplaced,
-  ].includes(reason)
+  return [DisconnectReason.loggedOut, DisconnectReason.forbidden].includes(reason)
 }
 
 export class SubBotManager {
@@ -518,27 +514,22 @@ export class SubBotManager {
     }
 
     if (reason === DisconnectReason.badSession) {
-      if (entry.reconnectAttempts >= 8) {
-        void this.fatal(entry, message, true)
-        return
-      }
       entry.error = message
       this.scheduleReconnect(entry, Math.min(5000 * (entry.reconnectAttempts + 1), 60_000))
       return
     }
 
     if (
-      (reason === DisconnectReason.connectionReplaced ||
-        (reason === DisconnectReason.loggedOut && /conflict/i.test(detail))) &&
-      entry.reconnectAttempts < 5
+      reason === DisconnectReason.connectionReplaced ||
+      (reason === DisconnectReason.loggedOut && /conflict/i.test(detail))
     ) {
       entry.error = message
-      this.scheduleReconnect(entry, 10_000)
+      this.scheduleReconnect(entry, 15_000)
       return
     }
 
     if (fatalReason(reason)) {
-      void this.fatal(entry, message, true)
+      void this.fatal(entry, message, false)
       return
     }
 
@@ -693,7 +684,8 @@ export class SubBotManager {
       if (!entry.paired) {
         await this.failPairing(entry, error?.message || 'No se pudo iniciar la vinculación.')
       } else {
-        await this.fatal(entry, error?.message || 'No se pudo iniciar el sub bot.')
+        entry.error = error?.message || 'No se pudo iniciar el sub bot.'
+        this.scheduleReconnect(entry)
       }
     }
   }
