@@ -9,6 +9,22 @@ import { createProgress } from '../../core/progress.ts'
 import { getStickerMeta } from '../../core/system/database.ts'
 import { extensionFromMime, removeFile, tempFile } from '../../core/utils.ts'
 
+
+function shortError(error: any) {
+  const raw = String(error?.message || 'error desconocido')
+  if (/resource temporarily unavailable/i.test(raw)) {
+    return 'FFmpeg no pudo procesar el video por falta de recursos. Intenta de nuevo o usa un video más corto.'
+  }
+  const lines = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+  const useful = lines.filter(line =>
+    /error|failed|invalid|unsupported|no such|cannot|too (large|short)|conversion|reinitializing/i.test(line)
+  )
+  return (useful.length ? useful : lines).slice(-3).join(' | ').slice(0, 400) || raw.slice(0, 400)
+}
+
 export default {
   command: ['sticker', 's', 'stiker'],
   category: 'sticker',
@@ -124,8 +140,9 @@ export default {
       })
       return
     } catch (error: any) {
-      await progress?.fail(error?.message || 'error desconocido')
-      return m.reply(`(x_x) No pude crear el sticker: ${error?.message || 'error desconocido'}`)
+      const message = shortError(error)
+      await progress?.fail(message)
+      return m.reply(`(x_x) No pude crear el sticker: ${message}`)
     } finally {
       removeFile(input)
       removeFile(output)

@@ -6,6 +6,8 @@ import fs from 'fs'
 import { spawn } from 'child_process'
 import { ensureTmpDir, tempFile } from './utils.ts'
 
+const FFMPEG_THREAD_ARGS = ['-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1']
+
 let sharpModule: any = null
 let sharpTried = false
 
@@ -77,6 +79,7 @@ export async function imageToWebp(data: Buffer): Promise<Buffer> {
   try {
     await run('ffmpeg', [
       '-y',
+      ...FFMPEG_THREAD_ARGS,
       '-i', input,
       '-vf',
       'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1',
@@ -105,7 +108,7 @@ export async function webpToPng(data: Buffer): Promise<Buffer> {
   fs.writeFileSync(input, data)
 
   try {
-    await run('ffmpeg', ['-y', '-i', input, '-frames:v', '1', output])
+    await run('ffmpeg', ['-y', ...FFMPEG_THREAD_ARGS, '-i', input, '-frames:v', '1', output])
     return fs.readFileSync(output)
   } finally {
     fs.rmSync(input, { force: true })
@@ -123,22 +126,41 @@ async function encodeAnimatedSticker(
   quality: number,
   colorArgs: string[]
 ): Promise<Buffer> {
-  await run('ffmpeg', [
-    '-y',
-    ...colorArgs,
-    '-i', inputPath,
-    '-t', String(seconds),
-    '-vf', `fps=${fps},scale=512:512:flags=lanczos:force_original_aspect_ratio=increase,crop=512:512,setsar=1,format=rgba`,
-    '-c:v', 'libwebp',
-    '-lossless', '0',
-    '-compression_level', '6',
-    '-preset', 'picture',
-    '-q:v', String(quality),
-    '-loop', '0',
-    '-an',
-    outputPath,
-  ])
-  return fs.readFileSync(outputPath)
+  const filters = [
+    `fps=${fps},scale=512:512:flags=lanczos:force_original_aspect_ratio=increase,crop=512:512,setsar=1,format=rgba`,
+    `fps=${fps},scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1,format=rgba`,
+    `fps=${fps},scale=512:512,setsar=1,format=rgba`,
+  ]
+  let lastError: any = null
+
+  for (const filter of filters) {
+    try {
+      await run('ffmpeg', [
+        '-y',
+        ...FFMPEG_THREAD_ARGS,
+        ...colorArgs,
+        '-i', inputPath,
+        '-t', String(seconds),
+        '-vf', filter,
+        '-c:v', 'libwebp',
+        '-lossless', '0',
+        '-compression_level', '6',
+        '-preset', 'picture',
+        '-q:v', String(quality),
+        '-loop', '0',
+        '-an',
+        outputPath,
+      ])
+      return fs.readFileSync(outputPath)
+    } catch (error: any) {
+      lastError = error
+      if (!/resource temporarily unavailable|failed to configure output pad|error reinitializing/i.test(String(error?.message || error))) {
+        throw error
+      }
+    }
+  }
+
+  throw lastError || new Error('FFmpeg no pudo configurar el sticker animado.')
 }
 
 export async function videoToWebp(data: Buffer, maxSeconds = 6): Promise<Buffer> {
@@ -509,6 +531,7 @@ export async function extractAudioOpus(
 
   await run('ffmpeg', [
     '-y',
+    ...FFMPEG_THREAD_ARGS,
     '-i', inputPath,
     '-vn',
     '-map', '0:a:0',
@@ -544,6 +567,7 @@ export async function extractAudioMp3(
 
   await run('ffmpeg', [
     '-y',
+    ...FFMPEG_THREAD_ARGS,
     '-i', inputPath,
     '-vn',
     '-map', '0:a:0',
