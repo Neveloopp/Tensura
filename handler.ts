@@ -112,7 +112,7 @@ export default async function handler(sock: any, m: any) {
   const text = args.join(' ')
   const rawText = raw.slice(commandPart.length).replace(/^\s+/, '')
 
-  if (m.fromMe && (m.isGroup || !prefix)) return
+  if (m.fromMe && !prefix) return
 
   const noPrefixHelp = !prefix && ['menu', 'help', 'allmenu'].includes(command)
   const playReply =

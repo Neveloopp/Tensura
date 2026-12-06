@@ -44,7 +44,7 @@ export function shouldProcessIncoming(sock: any, raw: any): boolean {
 
     const prefix = prefixesFor(sock).find(item => body.startsWith(item)) || ''
     const group = isGroupJid(chat)
-    if (raw.key?.fromMe && (group || !prefix)) return false
+    if (raw.key?.fromMe && !prefix) return false
     if (prefix) return true
 
     const command = body.split(/\s+/)[0].toLowerCase()
