@@ -1756,23 +1756,6 @@ export class MultiServerController {
       if (!runtime.config.enabled) continue
       if (runtime.status !== 'online' && runtime.status !== 'draining') continue
       try {
-        const health = await this.agentRequest(runtime.config, 'GET', '/health', undefined, 15_000)
-        if (!health?.node?.syncRolling) {
-          results.push({
-            node: runtime.config.name,
-            ok: false,
-            changed: 0,
-            restarted: 0,
-            agentRestartRequired: true,
-            restartRequired: false,
-            errors: [
-              'El agente del nodo aún no soporta sincronización con reinicio uno por uno. Reinicia el agente de ese nodo una vez.',
-            ],
-            installError: null,
-            message: '',
-          })
-          continue
-        }
         const response = await this.agentRequest(
           runtime.config,
           'POST',

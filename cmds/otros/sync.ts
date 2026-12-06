@@ -22,11 +22,11 @@ function fileList(files: string[], max = 12, bullet = '•') {
   return shown
 }
 
-async function syncRemoteNodes() {
+async function syncRemoteNodes(restart = true) {
   const controller = getRunningMultiServerController()
   if (!controller) return []
   try {
-    return await controller.syncNodes()
+    return await controller.syncNodes(restart)
   } catch (error: any) {
     return [
       {
@@ -69,7 +69,7 @@ export default {
   command: ['sync'],
   category: 'otros',
   description: 'Actualiza Tensura desde GitHub, recarga comandos y sube cambios.',
-  usage: '[status|pull|push [mensaje]|reload|restart]',
+  usage: '[status|pull|push [mensaje]|reload|restart|nodes]',
   isOwner: true,
   example: [
     '#sync',
@@ -116,6 +116,15 @@ export default {
       )
     }
 
+    if (['nodes', 'nodos'].includes(action)) {
+      await m.reply('⏳ Actualizando nodos remotos y reiniciando sub bots uno por uno...')
+      const remote = await syncRemoteNodes(true)
+      if (!remote.length) return m.reply('(>_<) No hay nodos remotos disponibles.')
+      return m.reply(
+        ['╭─〔 SYNC · NODOS 〕', ...remoteList(remote), '╰────────────'].join('\n')
+      )
+    }
+
     if (['push', 'subir'].includes(action)) {
       try {
         await m.reply('⏳ Subiendo cambios a GitHub...')
@@ -139,14 +148,13 @@ export default {
 
     if (!['pull', 'update', 'actualizar', 'auto'].includes(action)) {
       return m.reply(
-        '(>_<) Uso: sync [status|pull|push [mensaje]|reload|restart]'
+        '(>_<) Uso: sync [status|pull|push [mensaje]|reload|restart|nodes]'
       )
     }
 
     try {
       await m.reply('⏳ Buscando cambios en GitHub...')
       const result = await pullUpdates()
-      const remote = await syncRemoteNodes()
       const total = await commandReload()
 
       if (!result.changed.length) {
@@ -155,7 +163,8 @@ export default {
             '(＾▽＾) Tensura ya está actualizado.',
             `• Comandos: ${total}`,
             `• ${short(result.output, 300) || 'Sin cambios.'}`,
-            ...remoteList(remote),
+            '│',
+            '│ Nodos remotos: no tocados (usa #sync nodes para actualizarlos).',
           ].join('\n')
         )
       }
@@ -181,7 +190,8 @@ export default {
             scheduled
               ? '│ Reiniciando el proceso para aplicar el resto de cambios.'
               : '│ Recarga manual necesaria; reinicio automático desactivado.',
-            ...remoteList(remote),
+            '│',
+            '│ Nodos remotos: no tocados (usa #sync nodes para actualizarlos).',
             '╰────────────',
           ].join('\n')
         )
@@ -195,7 +205,8 @@ export default {
           ...removed,
           '│',
           `│ Comandos recargados: ${total}`,
-          ...remoteList(remote),
+          '│',
+          '│ Nodos remotos: no tocados (usa #sync nodes para actualizarlos).',
           '╰────────────',
         ].join('\n')
       )
