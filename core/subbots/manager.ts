@@ -130,7 +130,6 @@ function fatalReason(reason: number): boolean {
   return [
     DisconnectReason.loggedOut,
     DisconnectReason.forbidden,
-    DisconnectReason.badSession,
     DisconnectReason.connectionReplaced,
   ].includes(reason)
 }
@@ -515,6 +514,26 @@ export class SubBotManager {
         return
       }
       void this.failPairing(entry, message)
+      return
+    }
+
+    if (reason === DisconnectReason.badSession) {
+      if (entry.reconnectAttempts >= 8) {
+        void this.fatal(entry, message, true)
+        return
+      }
+      entry.error = message
+      this.scheduleReconnect(entry, Math.min(5000 * (entry.reconnectAttempts + 1), 60_000))
+      return
+    }
+
+    if (
+      (reason === DisconnectReason.connectionReplaced ||
+        (reason === DisconnectReason.loggedOut && /conflict/i.test(detail))) &&
+      entry.reconnectAttempts < 5
+    ) {
+      entry.error = message
+      this.scheduleReconnect(entry, 10_000)
       return
     }
 
