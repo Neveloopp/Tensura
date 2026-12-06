@@ -168,8 +168,12 @@ export class SubBotManager {
   setExternalBot(botId: string, external: boolean) {
     const id = String(botId || '').replace(/\D/g, '')
     if (!id) return
-    if (external) this.external.add(id)
-    else this.external.delete(id)
+    if (external) {
+      this.external.add(id)
+      if (this.instances.has(id)) void this.stopLocalBot(id).catch(() => undefined)
+    } else {
+      this.external.delete(id)
+    }
   }
 
   setPairedHook(hook: ((botId: string) => void | Promise<void>) | null) {
@@ -536,6 +540,14 @@ export class SubBotManager {
         void this.generateQr(entry, String(update.qr))
       }
       if (update?.connection === 'open') {
+        if (this.isExternalBot(entry.botId)) {
+          entry.stopRequested = true
+          this.clearAllTimers(entry)
+          this.closeSocket(entry, 'Sub bot movido a otro servidor')
+          this.instances.delete(entry.botId)
+          void subBotStore.markStopped(entry.botId).catch(() => undefined)
+          return
+        }
         void this.handleOpen(entry, sock)
       }
       if (update?.connection === 'close') {
@@ -716,6 +728,14 @@ export class SubBotManager {
     entry.status = 'connecting'
     this.instances.set(record.botId, entry)
     await this.connect(entry)
+    if (this.isExternalBot(record.botId)) {
+      entry.stopRequested = true
+      this.clearAllTimers(entry)
+      this.closeSocket(entry, 'Sub bot movido a otro servidor')
+      this.instances.delete(record.botId)
+      await subBotStore.markStopped(record.botId).catch(() => undefined)
+      return null
+    }
     return this.publicBot({ ...record, enabled: true }, entry)
   }
 
