@@ -627,6 +627,7 @@ export class MultiServerAgent {
             nodeId: this.nodeId,
             name: this.nodeName,
             version: MULTISERVER_VERSION,
+            syncRolling: true,
             startedAt: this.startedAt,
             uptimeSec: Math.round(process.uptime()),
             bots: this.bots.size,
