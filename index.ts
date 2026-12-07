@@ -448,7 +448,7 @@ async function startBot() {
           process.exit(1)
         }
 
-        if ([DisconnectReason.loggedOut, DisconnectReason.forbidden, DisconnectReason.badSession].includes(reason)) {
+        if ([DisconnectReason.loggedOut, DisconnectReason.forbidden].includes(reason)) {
           logEvent('error', {
             scope: 'main',
             event: 'session-invalid',
@@ -456,6 +456,17 @@ async function startBot() {
           })
           console.log(chalk.red('Sesión cerrada o inválida. Borra la carpeta de sesión y vuelve a vincular.'))
           process.exit(1)
+        }
+
+        if (reason === DisconnectReason.badSession) {
+          logEvent('warn', {
+            scope: 'main',
+            event: 'session-retry',
+            message: 'WhatsApp cerró la sesión (código 500); reconectando sin reiniciar el proceso.',
+          })
+          console.log(chalk.yellow('WhatsApp cerró la conexión (código 500). Reconectando en 5 segundos...'))
+          setTimeout(() => void startBot(), 5000)
+          return
         }
 
         if (reason === DisconnectReason.connectionReplaced) {
