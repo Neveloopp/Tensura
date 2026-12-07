@@ -229,13 +229,16 @@ class WebAccountStore {
     })
   }
 
-  async upsertOauth(input: {
-    sub: any
-    name?: any
-    username?: any
-    email?: any
-    picture?: any
-  }): Promise<WebAccount> {
+  async upsertOauth(
+    input: {
+      sub: any
+      name?: any
+      username?: any
+      email?: any
+      picture?: any
+    },
+    options: { claimOwner?: boolean } = {}
+  ): Promise<WebAccount> {
     const sub = text(input?.sub, 200)
     if (!sub || !OAUTH_SUB.test(sub)) throw new Error('Raylais no devolvió una identidad válida.')
     return this.mutate(data => {
@@ -247,11 +250,12 @@ class WebAccountStore {
         if (text(input.picture, 500)) existing.oauthPicture = text(input.picture, 500)
         return clone(existing)
       }
+      const hasOauthOwner = data.accounts.some(item => item.role === 'owner' && item.oauthSub)
       const account: WebAccount = {
         id: `acc-${crypto.randomBytes(8).toString('hex')}`,
         phone: '',
         passwordHash: '',
-        role: 'user',
+        role: options.claimOwner && !hasOauthOwner ? 'owner' : 'user',
         createdAt: now(),
         oauthSub: sub,
         ...(text(input.name) ? { oauthName: text(input.name) } : {}),

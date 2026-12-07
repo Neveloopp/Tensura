@@ -7,7 +7,7 @@ const state = {
   overview: null,
   pairing: null,
   view: "overview",
-  authMode: "login",
+  authError: "",
   sidebarOpen: false,
   refreshTimer: null
 };
@@ -243,113 +243,7 @@ function renderLogin() {
   stopPolling();
   state.overview = null;
   state.sidebarOpen = false;
-  const registering = state.authMode === "register";
-  document.title = `Tensura · ${registering ? "Crear cuenta" : "Entrar"}`;
-  const error = el("p", { class: "form-error", role: "alert" });
-  const phone = el("input", {
-    class: "input input--phone",
-    type: "tel",
-    name: "phone",
-    inputmode: "numeric",
-    autocomplete: "tel",
-    enterkeyhint: "next",
-    placeholder: "50585117242",
-    required: true
-  });
-  const password = el("input", {
-    class: "input",
-    type: "password",
-    name: "password",
-    autocomplete: registering ? "new-password" : "current-password",
-    enterkeyhint: "go",
-    minlength: registering ? 6 : null,
-    placeholder: registering ? "Mínimo 6 caracteres" : "Tu contraseña",
-    required: true
-  });
-  const togglePassword = el(
-    "button",
-    {
-      class: "input-action",
-      type: "button",
-      "aria-label": "Mostrar contraseña",
-      onclick: () => {
-        const showing = password.type === "text";
-        password.type = showing ? "password" : "text";
-        togglePassword.setAttribute("aria-label", showing ? "Mostrar contraseña" : "Ocultar contraseña");
-        togglePassword.replaceChildren(icon(showing ? "eye" : "eyeOff", 16));
-      }
-    },
-    icon("eye", 16)
-  );
-  const submitLabel = registering ? "Crear cuenta" : "Entrar al panel";
-  const submit = el("button", { class: "btn btn--primary btn--block", type: "submit" }, submitLabel);
-  const form = el(
-    "form",
-    {
-      class: "form",
-      onsubmit: async event => {
-        event.preventDefault();
-        error.textContent = "";
-        submit.disabled = true;
-        submit.replaceChildren(
-          el("span", { class: "spinner" }),
-          registering ? "Creando cuenta" : "Entrando"
-        );
-        try {
-          const result = await api(registering ? "/register" : "/login", "POST", {
-            phone: phone.value,
-            password: password.value
-          });
-          const account = result.account || {};
-          state.session = {
-            phone: result.phone || account.phone || "",
-            role: result.role,
-            csrf: result.csrf,
-            ...account
-          };
-          state.authMode = "login";
-          renderSkeleton();
-          await refresh({ force: true });
-          startPolling();
-          toast(registering ? "Cuenta creada." : "Sesión iniciada.", "gold");
-        } catch (requestError) {
-          error.textContent = requestError.message;
-          submit.disabled = false;
-          submit.replaceChildren(submitLabel);
-        }
-      }
-    },
-    el("div", { class: "field" }, el("label", { for: "login-phone" }, "Número de teléfono"), phone),
-    el(
-      "div",
-      { class: "field" },
-      el("label", { for: "login-password" }, "Contraseña"),
-      el("div", { class: "input-wrap" }, password, togglePassword)
-    ),
-    error,
-    submit,
-    el(
-      "div",
-      { class: "login-meta" },
-      el("span", {}, icon("shield", 12), "Cifrado en tránsito"),
-      el("span", {}, icon("clock", 12), "Sesión de 12 h")
-    )
-  );
-  phone.id = "login-phone";
-  password.id = "login-password";
-
-  const switchButton = el(
-    "button",
-    {
-      class: "auth-switch",
-      type: "button",
-      onclick: () => {
-        state.authMode = registering ? "login" : "register";
-        renderLogin();
-      }
-    },
-    registering ? "Entrar con mi cuenta" : "Crear una cuenta"
-  );
+  document.title = "Tensura · Acceso";
 
   const preview = el(
     "div",
@@ -389,7 +283,7 @@ function renderLogin() {
       { class: "login-brand" },
       brandMark(),
       el("div", {}, el("span", {}, "Tensura"), el("small", {}, "Sub bot control")),
-      el("span", { class: "login-status" }, el("i"), "Panel privado")
+      el("span", { class: "login-status" }, el("i"), "Acceso Raylais")
     ),
     el(
       "div",
@@ -412,7 +306,7 @@ function renderLogin() {
       { class: "feature-list" },
       el("div", { class: "feature" }, el("strong", {}, "Privado por diseño"), el("span", {}, "Cada cuenta ve solo sus sesiones.")),
       el("div", { class: "feature" }, el("strong", {}, "Sesiones aisladas"), el("span", {}, "Sub bots separados y bajo control.")),
-      el("div", { class: "feature" }, el("strong", {}, "Vinculación rápida"), el("span", {}, "Conecta WhatsApp por QR o código."))
+      el("div", { class: "feature" }, el("strong", {}, "Acceso único"), el("span", {}, "Entra con tu identidad de Raylais."))
     )
   );
 
@@ -422,35 +316,45 @@ function renderLogin() {
     el(
       "div",
       { class: "login-card" },
-      el("p", { class: "form-kicker" }, registering ? "Nueva cuenta" : "Acceso privado"),
-      el("h2", {}, registering ? "Crear cuenta" : "Entra a tu consola"),
+      el("p", { class: "form-kicker" }, "Acceso privado"),
+      el("h2", {}, "Entra a tu consola"),
       el(
         "p",
         { class: "login-card-sub" },
-        registering
-          ? "Elige un teléfono y una contraseña para empezar."
-          : "Usa el teléfono y la contraseña de tu cuenta para continuar."
+        "Tensura usa tu cuenta de Raylais. No creamos contraseñas ni guardamos credenciales de acceso."
       ),
+      state.authError
+        ? el(
+            "div",
+            { class: "auth-error", role: "alert" },
+            icon("alert", 16),
+            el("span", {}, state.authError)
+          )
+        : null,
       el(
         "a",
-        { class: "btn btn--gold btn--block", href: "/oauth/login" },
+        { class: "btn btn--gold btn--block auth-raylais", href: "/oauth/login" },
         icon("key", 16),
         "Continuar con Raylais"
       ),
       el(
         "p",
         { class: "form-hint" },
-        "Acceso nuevo obligatorio. Después de entrar, guarda tu key de Raylais para conservar tus sub bots."
+        "Serás redirigido a Raylais para autorizar el acceso. Al volver, guarda tu key para conservar tus sub bots."
       ),
-      el("div", { class: "auth-divider" }, el("span", {}, "o usa tu cuenta anterior")),
-      form,
       el(
         "div",
-        { class: "auth-switch-row" },
-        el("span", {}, registering ? "¿Ya tienes cuenta?" : "¿Aún no tienes cuenta?"),
-        switchButton
+        { class: "auth-points" },
+        el("span", {}, icon("shield", 14), "Identidad verificada por Raylais"),
+        el("span", {}, icon("lock", 14), "Sesión cifrada y HttpOnly")
       ),
-      el("div", { class: "login-foot" }, icon("lock", 14), "Cookies HttpOnly · acceso cifrado")
+      el("div", { class: "auth-divider" }, el("span", {}, "Un solo método de acceso")),
+      el(
+        "div",
+        { class: "login-foot" },
+        icon("lock", 14),
+        "Sin contraseñas locales · acceso delegado a Raylais"
+      )
     )
   );
 
@@ -644,38 +548,56 @@ function renderRaylaisCard() {
   );
 }
 
+const DASHBOARD_VIEWS = [
+  { id: "overview", label: "Resumen", icon: "activity" },
+  { id: "bots", label: "Sub bots", icon: "server" },
+  { id: "key", label: "Key Raylais", icon: "key" },
+  { id: "guide", label: "Cómo funciona", icon: "spark" }
+];
+
+function currentView() {
+  const value = String(window.location.hash || "").replace(/^#\/?/, "").trim();
+  return DASHBOARD_VIEWS.some(view => view.id === value) ? value : "overview";
+}
+
+function goToView(view) {
+  state.sidebarOpen = false;
+  state.view = view;
+  if (window.location.hash !== `#/${view}`) {
+    window.location.hash = `#/${view}`;
+    return;
+  }
+  renderDashboard();
+}
+
 function renderDashboard() {
   if (!state.overview) {
     renderSkeleton();
     return;
   }
-  document.title = "Tensura · Sub bots";
   const overview = state.overview;
+  const view = currentView();
+  state.view = view;
+  const viewMeta = DASHBOARD_VIEWS.find(item => item.id === view) || DASHBOARD_VIEWS[0];
+  document.title = `Tensura · ${viewMeta.label}`;
   const stats = overview.stats || { total: 0, online: 0, enabled: 0, pairing: 0 };
   const main = overview.main || { connected: false, botId: "", name: "Tensura" };
+  const bots = overview.bots || [];
 
-  const nav = [
-    ["overview", "Resumen", "activity"],
-    ["bots", "Sub bots", "server"],
-    ["guide", "Cómo funciona", "spark"]
-  ];
-
-  const navButtons = nav.map(([key, label, iconName]) =>
+  const navButtons = DASHBOARD_VIEWS.map(item =>
     el(
-      "button",
+      "a",
       {
-        class: `nav-btn ${state.view === key ? "is-active" : ""}`,
-        type: "button",
+        class: `nav-btn ${state.view === item.id ? "is-active" : ""}`.trim(),
+        href: `#/${item.id}`,
+        "aria-current": state.view === item.id ? "page" : null,
         onclick: () => {
-          state.view = key;
           state.sidebarOpen = false;
-          renderDashboard();
-          const target = document.getElementById(`section-${key}`);
-          target?.scrollIntoView({ behavior: "smooth", block: "start" });
+          state.view = item.id;
         }
       },
-      icon(iconName, 17),
-      label
+      icon(item.icon, 17),
+      el("span", {}, item.label)
     )
   );
 
@@ -696,20 +618,40 @@ function renderDashboard() {
       el(
         "div",
         { class: "sidebar-note" },
-        el("strong", {}, "Tu cuenta"),
-        el("p", {}, "Solo ves y controlas los sub bots vinculados desde esta cuenta.")
+        el("strong", {}, "Acceso Raylais"),
+        el(
+          "p",
+          {},
+          state.session?.oauth
+            ? "Tu identidad está vinculada. Solo necesitas tu key para operar los sub bots."
+            : "Inicia sesión con Raylais y guarda tu key para conservar tus sub bots."
+        )
       ),
       el(
         "div",
         { class: "sidebar-user" },
-        el("span", { class: "avatar" }, initials(state.session?.phone)),
+        el(
+          "span",
+          { class: "avatar" },
+          state.session?.oauthPicture
+            ? el("img", { src: state.session.oauthPicture, alt: "", loading: "lazy" })
+            : initials(state.session?.oauthName || state.session?.oauthUsername || state.session?.phone)
+        ),
         el(
           "div",
           { class: "sidebar-user-meta" },
-          el("strong", {}, state.session?.phone ? `+${state.session.phone}` : "Cuenta"),
-          el("span", {}, state.session?.role === "owner" ? "Administrador" : "Cuenta de usuario")
+          el(
+            "strong",
+            {},
+            state.session?.oauthName || state.session?.oauthUsername || (state.session?.phone ? `+${state.session.phone}` : "Cuenta")
+          ),
+          el("span", {}, state.session?.role === "owner" ? "Administrador" : "Cuenta Raylais")
         ),
-        el("button", { class: "icon-btn", type: "button", title: "Cerrar sesión", "aria-label": "Cerrar sesión", onclick: logout }, icon("logout", 16))
+        el(
+          "button",
+          { class: "icon-btn", type: "button", title: "Cerrar sesión", "aria-label": "Cerrar sesión", onclick: logout },
+          icon("logout", 16)
+        )
       )
     )
   );
@@ -741,83 +683,234 @@ function renderDashboard() {
   const topbar = el(
     "header",
     { class: "topbar" },
-    el("div", { class: "topbar-left" }, menuButton, el("span", { class: "topbar-title" }, "Tensura / Sub bots")),
     el(
       "div",
-      { class: `live ${main.connected ? "" : "live--off"}`.trim() },
-      el("span", { class: "live-dot" }),
-      main.connected ? "Bot principal conectado" : "Bot principal sin sesión"
+      { class: "topbar-left" },
+      menuButton,
+      el("span", { class: "topbar-title" }, `Tensura / ${viewMeta.label}`)
+    ),
+    el(
+      "div",
+      { class: "topbar-right" },
+      el(
+        "button",
+        {
+          class: "icon-btn",
+          type: "button",
+          title: "Actualizar datos",
+          "aria-label": "Actualizar datos",
+          onclick: () => void refresh({ force: true })
+        },
+        icon("refresh", 16)
+      ),
+      el(
+        "div",
+        { class: `live ${main.connected ? "" : "live--off"}`.trim() },
+        el("span", { class: "live-dot" }),
+        main.connected ? "Principal conectado" : "Principal sin sesión"
+      )
     )
   );
 
-  const head = el(
+  const head = renderDashboardHead(view, stats, main);
+  const page = el(
+    "main",
+    { class: "page" },
+    head,
+    renderDashboardView(view, { overview, stats, main, bots })
+  );
+
+  app.replaceChildren(
+    el("div", { class: "shell" }, scrim, sidebar, el("div", { class: "main-wrap" }, topbar, page))
+  );
+}
+
+function renderDashboardHead(view, stats, main) {
+  const copy = {
+    overview: {
+      eyebrow: "Panel",
+      title: "Resumen",
+      sub: "Revisa el estado general, la sesión principal y tus sub bots más recientes."
+    },
+    bots: {
+      eyebrow: "Sesiones de WhatsApp",
+      title: "Sub bots",
+      sub: `${stats.total} ${stats.total === 1 ? "cuenta registrada" : "cuentas registradas"} · ${stats.online} conectadas.`
+    },
+    key: {
+      eyebrow: "Raylais",
+      title: "Key de Raylais",
+      sub: "Guarda tu key personal para que Tensura pueda operar tus sub bots."
+    },
+    guide: {
+      eyebrow: "Guía",
+      title: "Cómo funciona",
+      sub: "El proceso completo para vincular un número y dejarlo bajo tu control."
+    }
+  }[view];
+
+  const actions = el("div", { class: "page-actions" });
+  if (view === "overview" || view === "bots") {
+    actions.append(
+      el(
+        "button",
+        { class: "btn btn--ghost", type: "button", onclick: () => void refresh({ force: true }) },
+        icon("refresh", 16),
+        "Actualizar"
+      )
+    );
+  }
+  if (view === "key") {
+    actions.append(
+      el(
+        "a",
+        { class: "btn btn--ghost", href: "/oauth/login" },
+        icon("key", 16),
+        "Reautorizar Raylais"
+      )
+    );
+  }
+  actions.append(
+    el(
+      "button",
+      { class: "btn btn--gold", type: "button", onclick: openPairing },
+      icon("plus", 16),
+      "Nuevo bot"
+    )
+  );
+
+  return el(
     "div",
     { class: "page-head" },
     el(
       "div",
       {},
-      el("p", { class: "eyebrow" }, "Sesiones de WhatsApp"),
-      el("h1", { class: "page-title" }, "Sub bots"),
-      el("p", { class: "page-sub" }, "Vincula números, revisa el estado y administra cada cuenta desde un solo panel.")
+      el("p", { class: "eyebrow" }, copy.eyebrow),
+      el("h1", { class: "page-title" }, copy.title),
+      el("p", { class: "page-sub" }, copy.sub)
     ),
+    actions
+  );
+}
+
+function renderDashboardView(view, context) {
+  if (view === "bots") {
+    return el(
+      "section",
+      { class: "view-stack" },
+      renderStats(context.stats, context.main),
+      renderBotsPanel(context.bots, {
+        title: "Todas las conexiones",
+        subtitle: "Controla cada número vinculado a Tensura.",
+        limit: null
+      })
+    );
+  }
+  if (view === "key") {
+    return el(
+      "div",
+      { class: "key-view" },
+      renderRaylaisCard(),
+      renderAccountPanel(context.main)
+    );
+  }
+  if (view === "guide") {
+    return el(
+      "div",
+      { class: "guide-view" },
+      renderGuidePanel(context.main),
+      renderAccountPanel(context.main)
+    );
+  }
+  return el(
+    "section",
+    { class: "view-stack" },
+    renderStats(context.stats, context.main),
     el(
       "div",
-      { class: "page-actions" },
-      el(
-        "button",
-        {
-          class: "btn btn--ghost",
-          type: "button",
-          onclick: () => refresh({ force: true }),
-          title: "Actualizar datos"
-        },
-        icon("refresh", 16),
-        "Actualizar"
-      ),
-      el(
-        "button",
-        { class: "btn btn--gold", type: "button", onclick: openPairing },
-        icon("plus", 16),
-        "Nuevo bot"
-      )
+      { class: "content-grid" },
+      renderBotsPanel(context.bots, {
+        title: "Conexiones recientes",
+        subtitle: "Últimos sub bots vinculados a tu cuenta.",
+        limit: 5
+      }),
+      renderGuidePanel(context.main)
     )
   );
+}
 
-  const statCards = el(
+function renderStats(stats, main) {
+  return el(
     "section",
-    { class: "stats", id: "section-overview" },
+    { class: "stats" },
     statCard("Conectados", `${stats.online}`, `de ${stats.total} registrados`, "server", false),
     statCard("Registrados", `${stats.total}`, `${stats.enabled} habilitados`, "user", false),
     statCard("Vinculando", `${stats.pairing}`, stats.pairing ? "En espera de WhatsApp" : "Sin procesos activos", "link", false),
     statCard("Bot principal", main.connected ? "Activo" : "Inactivo", main.botId ? `+${main.botId}` : "Sin sesión", "shield", true)
   );
+}
 
-  const botsPanel = el(
+function renderBotsPanel(bots, options = {}) {
+  const limit = Number.isInteger(options.limit) ? options.limit : null;
+  const visible = limit ? bots.slice(0, limit) : bots;
+  const hidden = limit ? Math.max(0, bots.length - visible.length) : 0;
+  const panel = el(
     "section",
-    { class: "panel", id: "section-bots" },
+    { class: "panel" },
     el(
       "div",
       { class: "panel-head" },
       el(
         "div",
         {},
-        el("h2", { class: "panel-title" }, "Conexiones"),
-        el("p", { class: "panel-sub" }, `${stats.total} ${stats.total === 1 ? "cuenta registrada" : "cuentas registradas"}`)
+        el("h2", { class: "panel-title" }, options.title || "Conexiones"),
+        el(
+          "p",
+          { class: "panel-sub" },
+          options.subtitle || `${bots.length} ${bots.length === 1 ? "cuenta registrada" : "cuentas registradas"}`
+        )
       ),
       el(
         "div",
         { class: "panel-tools" },
-        el("button", { class: "btn btn--ghost btn--small", type: "button", onclick: () => refresh({ force: true }) }, icon("refresh", 14), "Refrescar")
+        hidden
+          ? el(
+              "button",
+              { class: "btn btn--ghost btn--small", type: "button", onclick: () => goToView("bots") },
+              icon("arrow", 14),
+              "Ver todas"
+            )
+          : null,
+        el(
+          "button",
+          { class: "btn btn--ghost btn--small", type: "button", onclick: () => void refresh({ force: true }) },
+          icon("refresh", 14),
+          "Refrescar"
+        )
       )
     ),
-    (overview.bots || []).length
-      ? el("div", { class: "bot-list" }, overview.bots.map(renderBot))
+    visible.length
+      ? el(
+          "div",
+          { class: "bot-list" },
+          visible.map(renderBot),
+          hidden
+            ? el(
+                "button",
+                { class: "bot-more", type: "button", onclick: () => goToView("bots") },
+                `+${hidden} ${hidden === 1 ? "sub bot más" : "sub bots más"}`
+              )
+            : null
+        )
       : emptyBots()
   );
+  return panel;
+}
 
-  const guidePanel = el(
+function renderGuidePanel(main) {
+  return el(
     "aside",
-    { class: "panel", id: "section-guide" },
+    { class: "panel" },
     el(
       "div",
       { class: "guide" },
@@ -829,7 +922,7 @@ function renderDashboard() {
     ),
     el(
       "div",
-      { style: "padding: 0 20px 20px" },
+      { class: "guide-foot" },
       el(
         "div",
         { class: "main-status" },
@@ -844,18 +937,41 @@ function renderDashboard() {
       )
     )
   );
+}
 
-  const content = el(
-    "div",
-    { class: "content-grid" },
-    botsPanel,
-    guidePanel
+function renderAccountPanel(main) {
+  const configured = Boolean(state.session?.raylaisKeyConfigured);
+  return el(
+    "section",
+    { class: "panel account-panel" },
+    el(
+      "div",
+      { class: "panel-head" },
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, "Estado de la cuenta"),
+        el("p", { class: "panel-sub" }, "Datos de tu acceso actual.")
+      )
+    ),
+    el(
+      "div",
+      { class: "account-list" },
+      accountRow("Identidad", state.session?.oauthUsername || state.session?.oauthName || "Raylais", "check"),
+      accountRow("Rol", state.session?.role === "owner" ? "Administrador" : "Usuario", "shield"),
+      accountRow("Key Raylais", configured ? state.session?.raylaisKeyMasked || "Configurada" : "Pendiente", "key", configured),
+      accountRow("Bot principal", main.connected ? `Conectado · +${main.botId}` : "Sin sesión", "server", main.connected)
+    )
   );
+}
 
-  const page = el("main", { class: "page" }, head, renderRaylaisCard(), statCards, content);
-
-  app.replaceChildren(
-    el("div", { class: "shell" }, scrim, sidebar, el("div", { class: "main-wrap" }, topbar, page))
+function accountRow(label, value, iconName, ok = true) {
+  return el(
+    "div",
+    { class: "account-row" },
+    el("span", { class: "account-icon" }, icon(iconName, 15)),
+    el("span", { class: "account-label" }, label),
+    el("strong", { class: `account-value ${ok ? "" : "is-muted"}`.trim() }, value)
   );
 }
 
@@ -1301,7 +1417,7 @@ function renderPairingCompleted(pairing) {
       { class: "pairing" },
       el(
         "div",
-        { class: "qr-frame", style: "width: 88px; height: 88px; padding: 0; border-radius: 50%; border-color: rgba(214,180,90,.42)" },
+        { class: "qr-frame", style: "width: 88px; height: 88px; padding: 0; border-radius: 50%; border-color: var(--accent-line)" },
         el("span", { style: "color: var(--accent); display:flex" }, icon("check", 40))
       ),
       el("h4", { class: "pairing-title" }, "Sub bot conectado"),
@@ -1362,10 +1478,19 @@ async function logout() {
   } catch {}
   state.session = null;
   state.overview = null;
+  state.authError = "";
   stopPolling();
+  window.history.replaceState({}, "", "/");
   renderLogin();
   toast("Sesión cerrada.");
 }
+
+window.addEventListener("hashchange", () => {
+  if (!state.session) return;
+  state.view = currentView();
+  renderDashboard();
+  window.scrollTo({ top: 0, behavior: "instant" });
+});
 
 window.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state.session) void refresh({ silent: true });
@@ -1375,6 +1500,7 @@ async function boot() {
   const params = new URLSearchParams(window.location.search);
   const oauthError = params.get("oauth_error");
   if (oauthError) {
+    state.authError = oauthError;
     toast(oauthError, "bad");
     window.history.replaceState({}, "", window.location.pathname);
   }
@@ -1388,6 +1514,7 @@ async function boot() {
         csrf: session.csrf,
         ...account
       };
+      state.view = currentView();
       renderSkeleton();
       await refresh({ force: true });
       startPolling();

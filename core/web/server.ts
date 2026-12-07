@@ -47,6 +47,16 @@ function oauthConfig(): OAuthConfig | null {
   return { issuer, clientId, clientSecret, redirectUri, scopes }
 }
 
+function oauthReason(data: any, status: number): string {
+  const value = String(
+    data?.error_description || data?.error || data?.message || `HTTP ${status}`
+  )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180)
+  return value || `HTTP ${status}`
+}
+
 function publicAccount(account: WebAccount | null) {
   if (!account) return null
   return {
@@ -613,9 +623,9 @@ export class SubBotWebServer {
         tokenData = JSON.parse(tokenText)
       } catch {}
       if (!tokenResponse.ok || !tokenData?.access_token) {
-        return fail(
-          `No se pudo completar el acceso con Raylais (HTTP ${tokenResponse.status}).`
-        )
+        const reason = oauthReason(tokenData, tokenResponse.status)
+        console.log(`[web/oauth] token rechazado (${tokenResponse.status}): ${reason}`)
+        return fail(`No se pudo completar el acceso con Raylais: ${reason}`)
       }
       const userResponse = await fetch(`${config.issuer}/oauth/userinfo`, {
         headers: {
@@ -630,15 +640,23 @@ export class SubBotWebServer {
         user = JSON.parse(userText)
       } catch {}
       if (!userResponse.ok || !user?.sub) {
-        return fail(`Raylais no devolvió tu identidad (HTTP ${userResponse.status}).`)
+        const reason = oauthReason(user, userResponse.status)
+        console.log(`[web/oauth] userinfo rechazado (${userResponse.status}): ${reason}`)
+        return fail(`Raylais no devolvió tu identidad: ${reason}`)
       }
-      const account = await webAccountStore.upsertOauth({
-        sub: user.sub,
-        name: user.name || user.preferred_username,
-        username: user.preferred_username,
-        email: user.email,
-        picture: user.picture,
-      })
+      const account = await webAccountStore.upsertOauth(
+        {
+          sub: user.sub,
+          name: user.name || user.preferred_username,
+          username: user.preferred_username,
+          email: user.email,
+          picture: user.picture,
+        },
+        { claimOwner: String(process.env.OWNER_RAYLAIS_FIRST_LOGIN || '0') === '1' }
+      )
+      if (account.role === 'owner') {
+        console.log(`[web/oauth] Cuenta owner por Raylais: ${account.id}`)
+      }
       const { token, expiresAt } = this.issueSession(req, account)
       await this.saveSessions().catch(() => undefined)
       return this.redirect(res, '/panel', sessionCookie(req, token, expiresAt))
@@ -715,36 +733,17 @@ export class SubBotWebServer {
     }
 
     if (pathname === '/api/register' && method === 'POST') {
-      const body = await readJson(req, 8 * 1024)
-      let account: WebAccount
-      try {
-        account = await webAccountStore.register({
-          phone: body.phone,
-          password: body.password,
-        })
-      } catch (error: any) {
-        const requested = Number(error?.statusCode || 400)
-        return json(res, requested >= 400 && requested <= 599 ? requested : 400, {
-          ok: false,
-          error: String(error?.message || error || 'No se pudo crear la cuenta.'),
-        })
-      }
-      return this.beginSession(req, res, account, 201)
+      return json(res, 410, {
+        ok: false,
+        error: 'El registro con teléfono y contraseña está deshabilitado. Entra con Raylais.',
+      })
     }
 
     if (pathname === '/api/login' && method === 'POST') {
-      const ip = clientIp(req)
-      if (this.loginBlocked(ip)) {
-        return json(res, 429, { ok: false, error: 'Demasiados intentos. Espera unos minutos.' })
-      }
-      const body = await readJson(req, 8 * 1024)
-      const account = await webAccountStore.verify(body.phone, body.password)
-      if (!account) {
-        this.recordFailure(ip)
-        return json(res, 401, { ok: false, error: 'Teléfono o contraseña incorrectos.' })
-      }
-      this.attempts.delete(ip)
-      return this.beginSession(req, res, account)
+      return json(res, 410, {
+        ok: false,
+        error: 'El acceso con contraseña está deshabilitado. Entra con Raylais.',
+      })
     }
 
     if (pathname === '/api/logout' && method === 'POST') {
