@@ -88,6 +88,55 @@ const SESSION_MAX_BYTES = Math.round(
   toNumber(process.env.MULTISERVER_SESSION_MAX_MB, DEFAULT_SESSION_MAX_BYTES / 1_000_000, 1, 256) *
     1_000_000
 )
+const ACTIVITY_FILE = path.resolve(
+  BOT_ROOT,
+  process.env.MULTISERVER_ACTIVITY_FILE || path.join('database', 'activity.json')
+)
+const BROADCAST_ROOT = path.resolve(
+  BOT_ROOT,
+  process.env.MULTISERVER_BROADCAST_DIR || path.join('database', 'multiserver-broadcasts')
+)
+
+type BroadcastChat = { id: string; name: string; score: number; type: string }
+
+function topChatsForBot(botId: string, limit: number): BroadcastChat[] {
+  const id = String(botId || '').replace(/\D/g, '')
+  if (!id) return []
+  let data: any = null
+  try {
+    data = JSON.parse(fs.readFileSync(ACTIVITY_FILE, 'utf8'))
+  } catch {
+    return []
+  }
+  const record =
+    data?.[`${id}@s.whatsapp.net`] ||
+    data?.[id] ||
+    Object.entries(data || {}).find(([key]) => String(key).startsWith(`${id}@`))?.[1]
+  const chats = record?.chats && typeof record.chats === 'object' ? record.chats : {}
+  return Object.entries(chats)
+    .map(([key, raw]: [string, any]) => ({
+      id: String(raw?.id || key),
+      name: String(raw?.name || raw?.id || key)
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120),
+      score: Math.max(0, Number(raw?.score) || 0),
+      type: raw?.type === 'private' ? 'private' : 'group',
+    }))
+    .filter(item => {
+      if (!/^\d+@(s\.whatsapp\.net|g\.us)$/.test(item.id)) return false
+      return item.score > 0
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, Math.min(3, limit)))
+}
+
+async function writeJsonAtomic(file: string, value: unknown) {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true })
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`
+  await fs.promises.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
+  await fs.promises.rename(temporary, file)
+}
 const SESSION_MAX_FILES = Math.round(
   toNumber(
     process.env.MULTISERVER_SESSION_MAX_FILES,
@@ -643,6 +692,41 @@ export class MultiServerAgent {
       if (method === 'POST' && url.pathname === '/sync') {
         const restart = toBoolean(url.searchParams.get('restart'), true)
         return json(res, 200, { ok: true, ...(await this.syncCode(restart)) })
+      }
+
+      if (method === 'POST' && url.pathname === '/broadcast') {
+        const body = await readJson(req, 256 * 1024)
+        const message = String(body?.message || '').trim()
+        const announcementId = String(body?.id || `${Date.now()}`)
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 80) || `${Date.now()}`
+        const limit = Math.max(1, Math.min(3, Number(body?.limit) || 3))
+        if (!message) throw new HttpError(400, 'Falta el mensaje del anuncio.')
+        if (message.length > 4096) throw new HttpError(400, 'El mensaje supera 4096 caracteres.')
+        const queued: Array<{ botId: string; chats: BroadcastChat[] }> = []
+        const skipped: Array<{ botId: string; reason: string }> = []
+        for (const [botId, bot] of this.bots) {
+          if (bot.status !== 'running' && bot.status !== 'starting') {
+            skipped.push({ botId, reason: `estado ${bot.status}` })
+            continue
+          }
+          const chats = topChatsForBot(botId, limit)
+          if (!chats.length) {
+            skipped.push({ botId, reason: 'sin actividad' })
+            continue
+          }
+          const file = path.join(BROADCAST_ROOT, `${botId}__${announcementId}.json`)
+          await writeJsonAtomic(file, {
+            version: 1,
+            id: announcementId,
+            botId,
+            message,
+            chats,
+            createdAt: new Date().toISOString(),
+          })
+          queued.push({ botId, chats })
+        }
+        return json(res, 200, { ok: true, id: announcementId, queued, skipped })
       }
 
       if (method === 'POST' && url.pathname === '/assign') {

@@ -1293,6 +1293,9 @@ export class MultiServerController {
     const env = normalizeEnv(input.env)
     for (const key of SUBBOT_SHARED_ENV_KEYS) delete env[key]
     Object.assign(env, this.sharedEnv)
+    if (!env.RAYLAIS_API_KEY && process.env.RAYLAIS_API_KEY) {
+      env.RAYLAIS_API_KEY = process.env.RAYLAIS_API_KEY
+    }
     const existing = multiServerStore.getAssignment(botId)
     let record = input.record || (await subBotStore.get(botId).catch(() => null))
     if (!record) record = null
@@ -1726,6 +1729,131 @@ export class MultiServerController {
     } finally {
       this.purging = false
     }
+  }
+
+  async broadcast(
+    message: string,
+    announcementId?: string
+  ): Promise<{
+    id: string
+    results: Array<{
+      node: string
+      ok: boolean
+      queued: number
+      skipped: number
+      error?: string
+    }>
+  }> {
+    const text = String(message || '').trim()
+    if (!text) throw new Error('Falta el mensaje del anuncio.')
+    const id =
+      String(announcementId || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 80) || `ann-${Date.now()}`
+    const results: Array<{
+      node: string
+      ok: boolean
+      queued: number
+      skipped: number
+      error?: string
+    }> = []
+    for (const runtime of this.runtimes.values()) {
+      if (!runtime.config.enabled) continue
+      if (runtime.status !== 'online' && runtime.status !== 'draining') continue
+      try {
+        const response = await this.agentRequest(
+          runtime.config,
+          'POST',
+          '/broadcast',
+          { message: text, id, limit: 3 },
+          60_000
+        )
+        results.push({
+          node: runtime.config.name,
+          ok: true,
+          queued: Array.isArray(response?.queued) ? response.queued.length : 0,
+          skipped: Array.isArray(response?.skipped) ? response.skipped.length : 0,
+        })
+      } catch (error) {
+        results.push({
+          node: runtime.config.name,
+          ok: false,
+          queued: 0,
+          skipped: 0,
+          error: toErrorMessage(error),
+        })
+      }
+    }
+    logEvent('info', {
+      scope: 'controller',
+      event: 'broadcast',
+      message: `Anuncio ${id}: ${results.reduce((sum, item) => sum + item.queued, 0)} sub bot(s) en cola.`,
+      data: { results },
+    })
+    return { id, results }
+  }
+
+  async applyBotEnv(
+    botId: string,
+    patch: Record<string, string>,
+    restart = true
+  ): Promise<boolean> {
+    const id = normalizeBotId(botId)
+    const assignment = multiServerStore.getAssignment(id)
+    if (!assignment) return false
+    const nextEnv = normalizeEnv({ ...assignment.env, ...normalizeEnv(patch) })
+    const sameEnv =
+      Object.keys(nextEnv).length === Object.keys(assignment.env).length &&
+      Object.entries(nextEnv).every(([key, value]) => assignment.env[key] === value)
+    if (sameEnv) return true
+    const saved = multiServerStore.saveAssignment({
+      ...assignment,
+      env: nextEnv,
+      updatedAt: new Date().toISOString(),
+    })
+    if (!restart) return true
+    const runtime = this.runtimes.get(saved.nodeId)
+    const bot = runtime?.state?.bots.find(item => item.botId === saved.botId)
+    const running = Boolean(bot && (bot.status === 'running' || bot.status === 'starting'))
+    if (!runtime || runtime.status !== 'online' || !running) return true
+    await this.enqueueBotAssign(saved.botId, async () => {
+      this.pendingAssignments.add(saved.botId)
+      try {
+        const record = await subBotStore.get(saved.botId).catch(() => null)
+        if (!record) throw new Error('No se encontró el registro del sub bot.')
+        const stopped = await this.stopRemoteAssignment(saved)
+        if (!stopped) throw new Error('No se pudo detener el sub bot para aplicar la key.')
+        let lastError: unknown = null
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const response = await this.agentRequest(runtime.config, 'POST', '/assign', {
+              botId: saved.botId,
+              name: saved.name,
+              env: nextEnv,
+              record,
+            })
+            if (response.state) this.applyState(runtime, response.state)
+            lastError = null
+            break
+          } catch (error) {
+            lastError = error
+            if (attempt === 0) await wait(2_000)
+          }
+        }
+        if (lastError) throw lastError
+        const current = multiServerStore.getAssignment(saved.botId)
+        if (current) {
+          multiServerStore.saveAssignment({
+            ...current,
+            env: nextEnv,
+            updatedAt: new Date().toISOString(),
+          })
+        }
+      } finally {
+        this.pendingAssignments.delete(saved.botId)
+      }
+    })
+    return true
   }
 
   async syncNodes(restart = true): Promise<

@@ -300,10 +300,12 @@ function renderLogin() {
             phone: phone.value,
             password: password.value
           });
+          const account = result.account || {};
           state.session = {
-            phone: result.phone,
+            phone: result.phone || account.phone || "",
             role: result.role,
-            csrf: result.csrf
+            csrf: result.csrf,
+            ...account
           };
           state.authMode = "login";
           renderSkeleton();
@@ -429,6 +431,18 @@ function renderLogin() {
           ? "Elige un teléfono y una contraseña para empezar."
           : "Usa el teléfono y la contraseña de tu cuenta para continuar."
       ),
+      el(
+        "a",
+        { class: "btn btn--gold btn--block", href: "/oauth/login" },
+        icon("key", 16),
+        "Continuar con Raylais"
+      ),
+      el(
+        "p",
+        { class: "form-hint" },
+        "Acceso nuevo obligatorio. Después de entrar, guarda tu key de Raylais para conservar tus sub bots."
+      ),
+      el("div", { class: "auth-divider" }, el("span", {}, "o usa tu cuenta anterior")),
       form,
       el(
         "div",
@@ -569,6 +583,64 @@ function renderSkeleton() {
       sidebar,
       el("div", { class: "skeleton-main" }, topbar, page)
     )
+  );
+}
+
+function renderRaylaisCard() {
+  const configured = Boolean(state.session?.raylaisKeyConfigured);
+  const input = el("input", {
+    class: "input",
+    type: "password",
+    name: "raylais-key",
+    autocomplete: "off",
+    placeholder: configured ? "Pega una key nueva para reemplazarla" : "rl_..."
+  });
+  const button = el("button", { class: "btn btn--gold", type: "submit" }, icon("key", 16), configured ? "Actualizar key" : "Guardar key");
+  const form = el(
+    "form",
+    {
+      class: "key-form",
+      onsubmit: async event => {
+        event.preventDefault();
+        button.disabled = true;
+        button.replaceChildren(el("span", { class: "spinner" }), "Validando");
+        try {
+          const result = await api("/raylais/key", "POST", { key: input.value.trim() });
+          state.session = { ...state.session, ...(result.account || {}) };
+          toast("Key de Raylais guardada. Tus sub bots la usarán al reiniciar.", "gold");
+          renderDashboard();
+        } catch (error) {
+          showError(error, "No se pudo guardar la key.");
+          button.disabled = false;
+          button.replaceChildren(icon("key", 16), configured ? "Actualizar key" : "Guardar key");
+        }
+      }
+    },
+    el("div", { class: "key-row" }, input, button)
+  );
+  return el(
+    "section",
+    { class: "panel key-panel", id: "section-key" },
+    el(
+      "div",
+      { class: "key-copy" },
+      el("span", { class: "key-icon" }, icon("key", 20)),
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, configured ? "Key de Raylais configurada" : "Activa tu key de Raylais"),
+        el(
+          "p",
+          { class: "panel-sub" },
+          configured
+            ? `Key actual: ${state.session.raylaisKeyMasked || "configurada"}. Puedes reemplazarla cuando quieras.`
+            : state.session?.oauth
+              ? "Tu cuenta ya está vinculada con Raylais. Pega tu key para completar el pre-registro antes del 8 de diciembre."
+              : "Entra con Raylais y guarda tu key propia para que tus sub bots no sean eliminados."
+        )
+      )
+    ),
+    form
   );
 }
 
@@ -780,7 +852,7 @@ function renderDashboard() {
     guidePanel
   );
 
-  const page = el("main", { class: "page" }, head, statCards, content);
+  const page = el("main", { class: "page" }, head, renderRaylaisCard(), statCards, content);
 
   app.replaceChildren(
     el("div", { class: "shell" }, scrim, sidebar, el("div", { class: "main-wrap" }, topbar, page))
@@ -1300,10 +1372,22 @@ window.addEventListener("visibilitychange", () => {
 });
 
 async function boot() {
+  const params = new URLSearchParams(window.location.search);
+  const oauthError = params.get("oauth_error");
+  if (oauthError) {
+    toast(oauthError, "bad");
+    window.history.replaceState({}, "", window.location.pathname);
+  }
   try {
     const session = await api("/session");
     if (session.authenticated) {
-      state.session = { phone: session.phone, role: session.role, csrf: session.csrf };
+      const account = session.account || {};
+      state.session = {
+        phone: session.phone || account.phone || "",
+        role: session.role,
+        csrf: session.csrf,
+        ...account
+      };
       renderSkeleton();
       await refresh({ force: true });
       startPolling();

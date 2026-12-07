@@ -885,6 +885,29 @@ export class SubBotManager {
     return true
   }
 
+  async sendText(
+    botId: string,
+    chatId: string,
+    text: string,
+    ownerAccountId?: string
+  ): Promise<boolean> {
+    await this.init()
+    const id = normalizeSubBotId(botId)
+    const record = await subBotStore.get(id)
+    if (!record) throw new Error('Sub bot no encontrado.')
+    this.assertCanManage(ownerAccountId, record.ownerAccountId)
+    const entry = this.instances.get(id)
+    if (!entry?.sock || entry.status !== 'online') {
+      throw new Error('El sub bot no está conectado.')
+    }
+    const jid = normalizeJid(chatId)
+    if (!jid) throw new Error('Chat inválido.')
+    const message = String(text || '').trim()
+    if (!message) throw new Error('Mensaje vacío.')
+    await entry.sock.sendMessage(jid, { text: message })
+    return true
+  }
+
   async removeBot(botId: string, ownerAccountId?: string): Promise<boolean> {
     await this.init()
     const id = String(botId || '').replace(/\D/g, '')

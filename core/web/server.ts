@@ -5,6 +5,8 @@ import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 import type { SubBotManager, SubBotView } from '../subbots/manager.ts'
 import { webAccountStore, type WebAccount, type WebAccountRole } from './accounts.ts'
+import { decryptSecret, encryptSecret, maskSecret } from './secrets.ts'
+import { purgeEnforced, purgeUnregistered, preRegistrationDeadline } from './preRegistration.ts'
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web')
 const SESSION_COOKIE = 'tensura_subbots'
@@ -14,6 +16,81 @@ const LOGIN_WINDOW = 10 * 60_000
 const SESSION_FILE = path.resolve(
   process.env.SUBBOT_WEB_SESSIONS_FILE || path.join('database', 'web-sessions.json')
 )
+const OAUTH_STATE_TTL = 15 * 60_000
+
+type OAuthState = {
+  verifier: string
+  createdAt: number
+}
+
+type OAuthConfig = {
+  issuer: string
+  clientId: string
+  clientSecret: string
+  redirectUri: string
+  scopes: string
+}
+
+function oauthConfig(): OAuthConfig | null {
+  const issuer = String(process.env.RAYLAIS_OAUTH_ISSUER || 'https://oahut.raylais.cc.cd')
+    .trim()
+    .replace(/\/+$/, '')
+  const clientId = String(process.env.RAYLAIS_OAUTH_CLIENT_ID || '').trim()
+  const clientSecret = String(process.env.RAYLAIS_OAUTH_CLIENT_SECRET || '').trim()
+  const redirectUri = String(
+    process.env.RAYLAIS_OAUTH_REDIRECT_URI || 'https://tensura.raylais.cc.cd/oauth/callback'
+  ).trim()
+  const scopes = String(
+    process.env.RAYLAIS_OAUTH_SCOPES || 'ananta.v1 ananta.v2 ananta.v3'
+  ).trim()
+  if (!clientId || !clientSecret) return null
+  return { issuer, clientId, clientSecret, redirectUri, scopes }
+}
+
+function publicAccount(account: WebAccount | null) {
+  if (!account) return null
+  return {
+    id: account.id,
+    phone: account.phone,
+    role: account.role,
+    oauth: Boolean(account.oauthSub),
+    oauthName: account.oauthName || '',
+    oauthUsername: account.oauthUsername || '',
+    oauthEmail: account.oauthEmail || '',
+    oauthPicture: account.oauthPicture || '',
+    preRegistered: Boolean(account.preRegisteredAt && account.oauthSub),
+    raylaisKeyMasked: account.raylaisKeyMasked || '',
+    raylaisKeyConfigured: Boolean(account.raylaisKeyEnc),
+  }
+}
+
+async function validateRaylaisKey(key: string): Promise<{ ok: boolean; error?: string }> {
+  const base = String(process.env.RAYLAIS_API_BASE || 'https://app.raylais.cc.cd').replace(
+    /\/+$/,
+    ''
+  )
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 12_000)
+  try {
+    const response = await fetch(`${base}/api/dl/yt?url=x`, {
+      headers: { 'x-api-key': key, accept: 'application/json' },
+      signal: controller.signal,
+    })
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, error: 'Raylais rechazó la key. Revísala e intenta de nuevo.' }
+    }
+    if (response.status === 400 || response.status === 200) return { ok: true }
+    return { ok: false, error: `Raylais respondió HTTP ${response.status}.` }
+  } catch (error: any) {
+    return { ok: false, error: `No se pudo validar la key: ${error?.message || error}` }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function pkceChallenge(verifier: string): string {
+  return crypto.createHash('sha256').update(verifier).digest('base64url')
+}
 
 type RemoteBotView = {
   remote?: boolean
@@ -31,6 +108,7 @@ type WebOptions = {
   ownerPassword?: string
   removeRemoteBot?: (botId: string) => void | Promise<void>
   stopRemoteBot?: (botId: string) => void | Promise<void>
+  applyAccountKey?: (accountId: string, key: string) => void | Promise<void>
   remoteView?: (botId: string) => RemoteBotView | null
 }
 
@@ -185,7 +263,10 @@ export class SubBotWebServer {
   private server: http.Server | null = null
   private sessions = new Map<string, Session>()
   private attempts = new Map<string, { count: number; reset: number }>()
+  private oauthStates = new Map<string, OAuthState>()
   private cleanupTimer: NodeJS.Timeout | null = null
+  private purgeTimer: NodeJS.Timeout | null = null
+  private purgeRanAt = 0
   private persistQueue: Promise<void> = Promise.resolve()
 
   constructor(options: WebOptions) {
@@ -238,6 +319,9 @@ export class SubBotWebServer {
     }
     this.cleanupTimer = setInterval(() => this.cleanup(), 5 * 60_000)
     this.cleanupTimer.unref?.()
+    this.purgeTimer = setInterval(() => void this.scheduledPurge(), 10 * 60_000)
+    this.purgeTimer.unref?.()
+    void this.scheduledPurge()
     const address = this.server.address()
     const port = typeof address === 'object' && address ? address.port : this.options.port
     console.log(
@@ -248,7 +332,9 @@ export class SubBotWebServer {
 
   async stop(): Promise<void> {
     if (this.cleanupTimer) clearInterval(this.cleanupTimer)
+    if (this.purgeTimer) clearInterval(this.purgeTimer)
     this.cleanupTimer = null
+    this.purgeTimer = null
     await this.saveSessions().catch(() => undefined)
     const server = this.server
     this.server = null
@@ -324,6 +410,42 @@ export class SubBotWebServer {
     for (const [ip, entry] of this.attempts) {
       if (entry.reset <= now) this.attempts.delete(ip)
     }
+    for (const [state, entry] of this.oauthStates) {
+      if (entry.createdAt + OAUTH_STATE_TTL <= now) this.oauthStates.delete(state)
+    }
+  }
+
+  private async scheduledPurge() {
+    if (!purgeEnforced()) return
+    if (Date.now() < preRegistrationDeadline()) return
+    if (Date.now() - this.purgeRanAt < 6 * 60 * 60_000) return
+    this.purgeRanAt = Date.now()
+    try {
+      const result = await purgeUnregistered({
+        manager: this.options.manager,
+        removeRemoteBot: this.options.removeRemoteBot,
+      })
+      console.log(
+        `[web] Pre-registro: ${result.removedAccounts} cuenta(s) y ${result.removedBots} sub bot(s) eliminados.`
+      )
+      for (const account of result.accounts) this.removeAccountSessions(account.id)
+      if (result.errors.length) {
+        console.log(`[web] Pre-registro con ${result.errors.length} error(es).`)
+      }
+    } catch (error: any) {
+      console.log(`[web] Falló la limpieza de pre-registro: ${error?.message || error}`)
+    }
+  }
+
+  private removeAccountSessions(accountId: string): void {
+    let changed = false
+    for (const [tokenHash, session] of this.sessions) {
+      if (session.accountId === accountId) {
+        this.sessions.delete(tokenHash)
+        changed = true
+      }
+    }
+    if (changed) void this.saveSessions().catch(() => undefined)
   }
 
   private session(req: http.IncomingMessage): Session | null {
@@ -384,12 +506,7 @@ export class SubBotWebServer {
     return session.role === 'owner' ? undefined : session.accountId
   }
 
-  private async beginSession(
-    req: http.IncomingMessage,
-    res: http.ServerResponse,
-    account: WebAccount,
-    status = 200
-  ) {
+  private issueSession(req: http.IncomingMessage, account: WebAccount) {
     const token = randomToken()
     const tokenHash = sessionHash(token)
     const csrf = randomToken()
@@ -403,13 +520,131 @@ export class SubBotWebServer {
       expiresAt,
       ip: clientIp(req),
     })
+    return { token, csrf, expiresAt }
+  }
+
+  private async beginSession(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    account: WebAccount,
+    status = 200
+  ) {
+    const { token, csrf, expiresAt } = this.issueSession(req, account)
     await this.saveSessions().catch(() => undefined)
     return json(
       res,
       status,
-      { ok: true, accountId: account.id, phone: account.phone, role: account.role, csrf, expiresAt },
+      {
+        ok: true,
+        accountId: account.id,
+        phone: account.phone,
+        role: account.role,
+        csrf,
+        expiresAt,
+        account: publicAccount(account),
+      },
       { 'set-cookie': sessionCookie(req, token, expiresAt) }
     )
+  }
+
+  private redirect(res: http.ServerResponse, location: string, cookie?: string) {
+    res.writeHead(302, {
+      location,
+      ...(cookie ? { 'set-cookie': cookie } : {}),
+      'cache-control': 'no-store',
+    })
+    res.end()
+  }
+
+  private async oauthStart(req: http.IncomingMessage, res: http.ServerResponse) {
+    const config = oauthConfig()
+    if (!config) {
+      return this.redirect(res, '/?oauth_error=El%20acceso%20con%20Raylais%20no%20est%C3%A1%20configurado.')
+    }
+    const state = randomToken()
+    const verifier = randomToken()
+    this.oauthStates.set(state, { verifier, createdAt: Date.now() })
+    const target = new URL(`${config.issuer}/oauth/authorize`)
+    target.searchParams.set('response_type', 'code')
+    target.searchParams.set('client_id', config.clientId)
+    target.searchParams.set('redirect_uri', config.redirectUri)
+    target.searchParams.set('scope', config.scopes)
+    target.searchParams.set('state', state)
+    target.searchParams.set('code_challenge', pkceChallenge(verifier))
+    target.searchParams.set('code_challenge_method', 'S256')
+    return this.redirect(res, target.toString())
+  }
+
+  private async oauthCallback(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
+    const fail = (message: string) =>
+      this.redirect(res, `/?oauth_error=${encodeURIComponent(message)}`)
+    const config = oauthConfig()
+    if (!config) return fail('El acceso con Raylais no está configurado.')
+    const state = String(url.searchParams.get('state') || '')
+    const code = String(url.searchParams.get('code') || '')
+    const oauthError = String(url.searchParams.get('error_description') || url.searchParams.get('error') || '')
+    if (oauthError) return fail(`Raylais: ${oauthError}`)
+    const entry = state ? this.oauthStates.get(state) : null
+    if (entry) this.oauthStates.delete(state)
+    if (!entry || Date.now() - entry.createdAt > OAUTH_STATE_TTL || !code) {
+      return fail('La autorización venció o no es válida. Intenta de nuevo.')
+    }
+    try {
+      const body = new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: config.redirectUri,
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        code_verifier: entry.verifier,
+      })
+      const tokenResponse = await fetch(`${config.issuer}/oauth/token`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          accept: 'application/json',
+        },
+        body,
+        signal: AbortSignal.timeout(20_000),
+      })
+      const tokenText = await tokenResponse.text()
+      let tokenData: any = {}
+      try {
+        tokenData = JSON.parse(tokenText)
+      } catch {}
+      if (!tokenResponse.ok || !tokenData?.access_token) {
+        return fail(
+          `No se pudo completar el acceso con Raylais (HTTP ${tokenResponse.status}).`
+        )
+      }
+      const userResponse = await fetch(`${config.issuer}/oauth/userinfo`, {
+        headers: {
+          authorization: `Bearer ${tokenData.access_token}`,
+          accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(20_000),
+      })
+      const userText = await userResponse.text()
+      let user: any = {}
+      try {
+        user = JSON.parse(userText)
+      } catch {}
+      if (!userResponse.ok || !user?.sub) {
+        return fail(`Raylais no devolvió tu identidad (HTTP ${userResponse.status}).`)
+      }
+      const account = await webAccountStore.upsertOauth({
+        sub: user.sub,
+        name: user.name || user.preferred_username,
+        username: user.preferred_username,
+        email: user.email,
+        picture: user.picture,
+      })
+      const { token, expiresAt } = this.issueSession(req, account)
+      await this.saveSessions().catch(() => undefined)
+      return this.redirect(res, '/panel', sessionCookie(req, token, expiresAt))
+    } catch (error: any) {
+      return fail(`Error de conexión con Raylais: ${error?.message || error}`)
+    }
   }
 
   private async route(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -424,6 +659,12 @@ export class SubBotWebServer {
     try {
       if (pathname === '/health') {
         return json(res, 200, { ok: true, service: 'Tensura Sub Bots', time: new Date().toISOString() })
+      }
+      if (pathname === '/oauth/login' && req.method === 'GET') {
+        return await this.oauthStart(req, res)
+      }
+      if (pathname === '/oauth/callback' && req.method === 'GET') {
+        return await this.oauthCallback(req, res, url)
       }
       if (pathname.startsWith('/api/')) return await this.api(req, res, pathname)
       if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Método no permitido')
@@ -455,6 +696,12 @@ export class SubBotWebServer {
     if (pathname === '/api/session' && method === 'GET') {
       const session = this.session(req)
       if (!session) return json(res, 200, { ok: true, authenticated: false })
+      const account = await webAccountStore.getById(session.accountId)
+      if (!account) {
+        this.sessions.delete(session.tokenHash)
+        await this.saveSessions().catch(() => undefined)
+        return json(res, 200, { ok: true, authenticated: false })
+      }
       return json(res, 200, {
         ok: true,
         authenticated: true,
@@ -463,6 +710,7 @@ export class SubBotWebServer {
         role: session.role,
         csrf: session.csrf,
         expiresAt: session.expiresAt,
+        account: publicAccount(account),
       })
     }
 
@@ -511,6 +759,57 @@ export class SubBotWebServer {
     const session = this.requireSession(req, res)
     if (!session) return
     const scope = this.sessionScope(session)
+
+    if (pathname === '/api/account' && method === 'GET') {
+      const account = await webAccountStore.getById(session.accountId)
+      if (!account) return json(res, 404, { ok: false, error: 'Cuenta no encontrada.' })
+      return json(res, 200, { ok: true, account: publicAccount(account) })
+    }
+
+    if (pathname === '/api/raylais/key' && method === 'POST') {
+      if (!this.requireSession(req, res, true)) return
+      const body = await readJson(req, 8 * 1024)
+      const key = String(body?.key || '').trim()
+      if (!/^rl_[A-Za-z0-9_-]{16,200}$/.test(key)) {
+        return json(res, 400, { ok: false, error: 'La key debe empezar con rl_ y tener el formato de Raylais.' })
+      }
+      const valid = await validateRaylaisKey(key)
+      if (!valid.ok) return json(res, 400, { ok: false, error: valid.error })
+      const account = await webAccountStore.setRaylaisKey(
+        session.accountId,
+        encryptSecret(key),
+        maskSecret(key)
+      )
+      try {
+        await this.options.applyAccountKey?.(account.id, key)
+      } catch (error: any) {
+        console.log(`[web] No se pudo aplicar la key a los sub bots: ${error?.message || error}`)
+      }
+      return json(res, 200, { ok: true, account: publicAccount(account) })
+    }
+
+    if (pathname === '/api/admin/purge' && method === 'POST') {
+      if (session.role !== 'owner') {
+        return json(res, 403, { ok: false, error: 'Solo el administrador puede ejecutar la limpieza.' })
+      }
+      if (!this.requireSession(req, res, true)) return
+      const body = await readJson(req, 8 * 1024)
+      if (body?.confirm !== 'BORRAR') {
+        return json(res, 400, {
+          ok: false,
+          error: 'Envía confirm="BORRAR" para ejecutar. Sin eso solo se muestra la simulación.',
+        })
+      }
+      const result = await purgeUnregistered({
+        dryRun: Boolean(body.dryRun),
+        manager: this.options.manager,
+        removeRemoteBot: this.options.removeRemoteBot,
+      })
+      if (!result.dryRun) {
+        for (const account of result.accounts) this.removeAccountSessions(account.id)
+      }
+      return json(res, 200, { ok: true, result })
+    }
 
     if (pathname === '/api/overview' && method === 'GET') {
       const snapshot = await this.options.manager.snapshot(scope)

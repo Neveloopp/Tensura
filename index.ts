@@ -34,6 +34,9 @@ import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
+import { subBotStore } from './core/subbots/store.ts'
+import { webAccountStore } from './core/web/accounts.ts'
+import { decryptSecret } from './core/web/secrets.ts'
 import { sharedSubBotEnv } from './core/subbots/sharedEnv.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
 import { startSubBotWebServer } from './core/web/server.ts'
@@ -677,7 +680,15 @@ installConsoleFilter()
     controller.setSharedEnv(sharedSubBotEnv())
     subBotManager.setPairedHook(async botId => {
       if (!controller) return
-      await controller.assignBot({ botId })
+      const record = await subBotStore.get(botId).catch(() => null)
+      const account = record?.ownerAccountId
+        ? await webAccountStore.getById(record.ownerAccountId).catch(() => null)
+        : null
+      const key = account ? decryptSecret(account.raylaisKeyEnc) : ''
+      await controller.assignBot({
+        botId,
+        ...(key ? { env: { RAYLAIS_API_KEY: key } } : {}),
+      })
     })
     const imported = await controller.reconcileExistingBots()
     console.log(
@@ -719,6 +730,21 @@ installConsoleFilter()
         },
         stopRemoteBot: async botId => {
           if (controller) await controller.stopBot(botId)
+        },
+        applyAccountKey: async (accountId, key) => {
+          if (!controller) return
+          const records = (await subBotStore.list()).filter(
+            record => record.ownerAccountId === accountId
+          )
+          for (const record of records) {
+            try {
+              await controller.applyBotEnv(record.botId, { RAYLAIS_API_KEY: key })
+            } catch (error: any) {
+              console.log(
+                `[web] no se pudo aplicar la key Raylais a ${record.botId}: ${error?.message || error}`
+              )
+            }
+          }
         },
         remoteView: botId => {
           const assignment = multiServerStore.getAssignment(botId)

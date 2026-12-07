@@ -10,6 +10,15 @@ export type WebAccount = {
   passwordHash: string
   role: WebAccountRole
   createdAt: string
+  oauthSub?: string
+  oauthName?: string
+  oauthUsername?: string
+  oauthEmail?: string
+  oauthPicture?: string
+  raylaisKeyEnc?: string
+  raylaisKeyMasked?: string
+  raylaisKeyUpdatedAt?: string
+  preRegisteredAt?: string
 }
 
 type AccountData = {
@@ -21,6 +30,7 @@ const DATA_FILE = path.resolve(
   process.env.SUBBOT_WEB_ACCOUNTS_FILE || path.join('database', 'web-accounts.json')
 )
 const PHONE = /^\d{7,15}$/
+const OAUTH_SUB = /^[A-Za-z0-9._:@-]{1,200}$/
 const MIN_PASSWORD = 6
 const MAX_PASSWORD = 128
 
@@ -64,20 +74,52 @@ function verifyPassword(password: string, stored: string): boolean {
   }
 }
 
+function text(value: any, max = 200): string {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max)
+}
+
 function normalizeAccount(input: any): WebAccount | null {
   try {
     const role: WebAccountRole = input?.role === 'owner' ? 'owner' : 'user'
+    const phone = String(input?.phone || '').replace(/\D/g, '')
+    if (phone && !PHONE.test(phone)) return null
     const passwordHash = String(input?.passwordHash || '')
-    if (!/^scrypt\$[a-f0-9]+\$[a-f0-9]+$/i.test(passwordHash)) return null
+    const hasPassword = /^scrypt\$[a-f0-9]+\$[a-f0-9]+$/i.test(passwordHash)
+    const oauthSub = text(input?.oauthSub, 200)
+    if (oauthSub && !OAUTH_SUB.test(oauthSub)) return null
+    if (!hasPassword && !oauthSub) return null
+
     const storedId = String(input?.id || '').trim()
+    const raylaisKeyEnc = String(input?.raylaisKeyEnc || '')
+    const preRegisteredAt =
+      oauthSub && /^v1\./.test(raylaisKeyEnc)
+        ? new Date(input?.preRegisteredAt || now()).toISOString()
+        : undefined
+
     return {
       id: /^acc-[a-f0-9]{16}$/.test(storedId)
         ? storedId
         : `acc-${crypto.randomBytes(8).toString('hex')}`,
-      phone: normalizeAccountPhone(input?.phone),
-      passwordHash,
+      phone,
+      passwordHash: hasPassword ? passwordHash : '',
       role,
       createdAt: new Date(input?.createdAt || now()).toISOString(),
+      ...(oauthSub ? { oauthSub } : {}),
+      ...(text(input?.oauthName) ? { oauthName: text(input?.oauthName) } : {}),
+      ...(text(input?.oauthUsername) ? { oauthUsername: text(input?.oauthUsername) } : {}),
+      ...(text(input?.oauthEmail) ? { oauthEmail: text(input?.oauthEmail) } : {}),
+      ...(text(input?.oauthPicture, 500) ? { oauthPicture: text(input?.oauthPicture, 500) } : {}),
+      ...(/^v1\./.test(raylaisKeyEnc) ? { raylaisKeyEnc } : {}),
+      ...(text(input?.raylaisKeyMasked, 80)
+        ? { raylaisKeyMasked: text(input?.raylaisKeyMasked, 80) }
+        : {}),
+      ...(input?.raylaisKeyUpdatedAt
+        ? { raylaisKeyUpdatedAt: new Date(input.raylaisKeyUpdatedAt).toISOString() }
+        : {}),
+      ...(preRegisteredAt ? { preRegisteredAt } : {}),
     }
   } catch {
     return null
@@ -104,12 +146,19 @@ class WebAccountStore {
     try {
       parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'))
     } catch {}
-    const seen = new Set<string>()
+    const seenIds = new Set<string>()
+    const seenPhones = new Set<string>()
+    const seenOauth = new Set<string>()
     const accounts = (Array.isArray(parsed?.accounts) ? parsed.accounts : [])
       .map(normalizeAccount)
       .filter((account): account is WebAccount => {
-        if (!account || !account.id || seen.has(account.phone)) return false
-        seen.add(account.phone)
+        if (!account || !account.id) return false
+        if (seenIds.has(account.id)) return false
+        if (account.phone && seenPhones.has(account.phone)) return false
+        if (account.oauthSub && seenOauth.has(account.oauthSub)) return false
+        seenIds.add(account.id)
+        if (account.phone) seenPhones.add(account.phone)
+        if (account.oauthSub) seenOauth.add(account.oauthSub)
         return true
       })
     this.data = { version: 1, accounts }
@@ -141,6 +190,23 @@ class WebAccountStore {
     return account ? clone(account) : null
   }
 
+  async getById(id: string): Promise<WebAccount | null> {
+    await this.init()
+    const account = this.data.accounts.find(item => item.id === id)
+    return account ? clone(account) : null
+  }
+
+  async findByOauthSub(sub: string): Promise<WebAccount | null> {
+    await this.init()
+    const account = this.data.accounts.find(item => item.oauthSub === sub)
+    return account ? clone(account) : null
+  }
+
+  async list(): Promise<WebAccount[]> {
+    await this.init()
+    return this.data.accounts.map(clone)
+  }
+
   async register(input: { phone: any; password: any }): Promise<WebAccount> {
     const phone = normalizeAccountPhone(input?.phone)
     const password = normalizePassword(input?.password)
@@ -163,11 +229,70 @@ class WebAccountStore {
     })
   }
 
+  async upsertOauth(input: {
+    sub: any
+    name?: any
+    username?: any
+    email?: any
+    picture?: any
+  }): Promise<WebAccount> {
+    const sub = text(input?.sub, 200)
+    if (!sub || !OAUTH_SUB.test(sub)) throw new Error('Raylais no devolvió una identidad válida.')
+    return this.mutate(data => {
+      const existing = data.accounts.find(item => item.oauthSub === sub)
+      if (existing) {
+        if (text(input.name)) existing.oauthName = text(input.name)
+        if (text(input.username)) existing.oauthUsername = text(input.username)
+        if (text(input.email)) existing.oauthEmail = text(input.email)
+        if (text(input.picture, 500)) existing.oauthPicture = text(input.picture, 500)
+        return clone(existing)
+      }
+      const account: WebAccount = {
+        id: `acc-${crypto.randomBytes(8).toString('hex')}`,
+        phone: '',
+        passwordHash: '',
+        role: 'user',
+        createdAt: now(),
+        oauthSub: sub,
+        ...(text(input.name) ? { oauthName: text(input.name) } : {}),
+        ...(text(input.username) ? { oauthUsername: text(input.username) } : {}),
+        ...(text(input.email) ? { oauthEmail: text(input.email) } : {}),
+        ...(text(input.picture, 500) ? { oauthPicture: text(input.picture, 500) } : {}),
+      }
+      data.accounts.push(account)
+      return clone(account)
+    })
+  }
+
+  async setRaylaisKey(id: string, encrypted: string, masked: string): Promise<WebAccount> {
+    return this.mutate(data => {
+      const account = data.accounts.find(item => item.id === id)
+      if (!account) {
+        const error: any = new Error('Cuenta no encontrada.')
+        error.statusCode = 404
+        throw error
+      }
+      account.raylaisKeyEnc = encrypted
+      account.raylaisKeyMasked = masked
+      account.raylaisKeyUpdatedAt = now()
+      account.preRegisteredAt = account.preRegisteredAt || now()
+      return clone(account)
+    })
+  }
+
+  async remove(id: string): Promise<boolean> {
+    return this.mutate(data => {
+      const before = data.accounts.length
+      data.accounts = data.accounts.filter(item => item.id !== id)
+      return data.accounts.length !== before
+    })
+  }
+
   async verify(phone: any, password: any): Promise<WebAccount | null> {
     const value = String(phone || '').replace(/\D/g, '')
     if (!PHONE.test(value)) return null
     const account = await this.findByPhone(value)
-    if (!account) return null
+    if (!account || !account.passwordHash) return null
     if (!verifyPassword(String(password ?? ''), account.passwordHash)) return null
     return clone(account)
   }
