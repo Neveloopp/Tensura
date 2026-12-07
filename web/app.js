@@ -9,7 +9,19 @@ const state = {
   view: "overview",
   authError: "",
   sidebarOpen: false,
-  refreshTimer: null
+  refreshTimer: null,
+  stickers: [],
+  stickerAdmin: [],
+  stickerLoaded: false,
+  stickerLoading: false,
+  stickerError: "",
+  stickerForm: {
+    kind: "normal",
+    note: "",
+    file: null,
+    submitting: false,
+    error: ""
+  }
 };
 
 const ICONS = {
@@ -67,6 +79,7 @@ function el(tag, attrs = {}, ...children) {
     else if (key === "onclick") node.addEventListener("click", value);
     else if (key === "onsubmit") node.addEventListener("submit", value);
     else if (key === "oninput") node.addEventListener("input", value);
+    else if (key === "onchange") node.addEventListener("change", value);
     else if (key === "onkeydown") node.addEventListener("keydown", value);
     else if (key === "value") node.value = value;
     else if (["disabled", "checked", "selected"].includes(key)) node[key] = Boolean(value);
@@ -227,7 +240,14 @@ async function refresh(options = {}) {
   try {
     const result = await api("/overview");
     state.overview = result.data;
-    if (options.force || !document.querySelector(".modal-backdrop")) renderDashboard();
+    if (currentView() === "stickers") await loadStickers({ silent: true });
+    if (!state.session) return;
+    if (
+      options.force ||
+      (!document.querySelector(".modal-backdrop") && !stickerFormFocused())
+    ) {
+      renderDashboard();
+    }
   } catch (error) {
     if (error?.status === 401) {
       state.session = null;
@@ -551,6 +571,7 @@ function renderRaylaisCard() {
 const DASHBOARD_VIEWS = [
   { id: "overview", label: "Resumen", icon: "activity" },
   { id: "bots", label: "Sub bots", icon: "server" },
+  { id: "stickers", label: "Stickers", icon: "spark" },
   { id: "key", label: "Key Raylais", icon: "key" },
   { id: "guide", label: "Cómo funciona", icon: "spark" }
 ];
@@ -737,6 +758,11 @@ function renderDashboardHead(view, stats, main) {
       title: "Sub bots",
       sub: `${stats.total} ${stats.total === 1 ? "cuenta registrada" : "cuentas registradas"} · ${stats.online} conectadas.`
     },
+    stickers: {
+      eyebrow: "Stickers",
+      title: "Solicitudes de stickers",
+      sub: "Envía una imagen o video y el administrador lo publicará en el canal."
+    },
     key: {
       eyebrow: "Raylais",
       title: "Key de Raylais",
@@ -751,6 +777,16 @@ function renderDashboardHead(view, stats, main) {
 
   const actions = el("div", { class: "page-actions" });
   if (view === "overview" || view === "bots") {
+    actions.append(
+      el(
+        "button",
+        { class: "btn btn--ghost", type: "button", onclick: () => void refresh({ force: true }) },
+        icon("refresh", 16),
+        "Actualizar"
+      )
+    );
+  }
+  if (view === "stickers") {
     actions.append(
       el(
         "button",
@@ -805,6 +841,14 @@ function renderDashboardView(view, context) {
         limit: null
       })
     );
+  }
+  if (view === "stickers") {
+    if (!state.stickerLoaded && !state.stickerLoading) {
+      void loadStickers().then(() => {
+        if (state.session && currentView() === "stickers") renderDashboard();
+      });
+    }
+    return renderStickersView(context);
   }
   if (view === "key") {
     return el(
@@ -997,6 +1041,539 @@ function step(number, title, text) {
     el("span", { class: "step-n" }, number),
     el("div", {}, el("strong", {}, title), el("p", {}, text))
   );
+}
+
+function formatBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function stickerStatusMeta(status) {
+  return (
+    {
+      pending: { label: "Pendiente", tone: "pending" },
+      processing: { label: "Procesando", tone: "processing" },
+      done: { label: "Publicado", tone: "done" },
+      rejected: { label: "Rechazada", tone: "rejected" },
+      failed: { label: "Error", tone: "failed" }
+    }[status] || { label: "Desconocido", tone: "pending" }
+  );
+}
+
+function stickerStatusBadge(status) {
+  const meta = stickerStatusMeta(status);
+  return el("span", { class: `sticker-badge sticker-badge--${meta.tone}` }, meta.label);
+}
+
+function stickerGroupNote(request) {
+  if (request.groupStatus === "error") {
+    return el(
+      "span",
+      { class: "sticker-warning" },
+      `No se pudo avisar al grupo: ${request.groupError || "error desconocido"}`
+    );
+  }
+  if (request.groupStatus === "sending") {
+    return el("span", { class: "sticker-muted" }, "Avisando al grupo...");
+  }
+  return el("span", { class: "sticker-muted" }, "Grupo avisado");
+}
+
+function stickerFormFocused() {
+  const active = document.activeElement;
+  if (!active) return false;
+  if (active.tagName === "TEXTAREA") return Boolean(active.closest(".sticker-form"));
+  return active.tagName === "INPUT" && active.type === "file";
+}
+
+function renderStickerRequest(request, options = {}) {
+  const video = String(request.mime || "").startsWith("video/");
+  const media = video
+    ? el("video", {
+        src: request.mediaUrl,
+        controls: true,
+        preload: "metadata",
+        playsinline: true
+      })
+    : el("img", { src: request.mediaUrl, alt: "Vista previa de la solicitud", loading: "lazy" });
+  const failure =
+    request.status === "failed" && request.error
+      ? el("div", { class: "sticker-warning" }, request.error)
+      : null;
+  const rejection =
+    request.status === "rejected" && request.rejectReason
+      ? el("div", { class: "sticker-reject" }, `Motivo: ${request.rejectReason}`)
+      : null;
+  let actions = null;
+  if (options.admin && ["pending", "failed"].includes(request.status)) {
+    actions = el(
+      "div",
+      { class: "sticker-request-actions" },
+      el(
+        "button",
+        {
+          class: "btn btn--primary btn--small",
+          type: "button",
+          onclick: event => reviewStickerRequest(request, "approve", event.currentTarget)
+        },
+        icon("check", 14),
+        request.status === "failed" ? "Reintentar" : "Aprobar"
+      ),
+      el(
+        "button",
+        {
+          class: "btn btn--ghost btn--small",
+          type: "button",
+          onclick: event => reviewStickerRequest(request, "reject", event.currentTarget)
+        },
+        icon("x", 14),
+        "Rechazar"
+      )
+    );
+  } else if (options.admin && request.status === "processing") {
+    actions = el(
+      "div",
+      { class: "sticker-request-actions" },
+      el("span", { class: "sticker-muted" }, el("span", { class: "spinner" }), "Publicando...")
+    );
+  }
+
+  return el(
+    "article",
+    { class: `sticker-request ${options.admin ? "sticker-request--admin" : ""}`.trim() },
+    el("div", { class: "sticker-request-media" }, media),
+    el(
+      "div",
+      { class: "sticker-request-body" },
+      el(
+        "div",
+        { class: "sticker-request-top" },
+        el(
+          "div",
+          { class: "sticker-request-title" },
+          el(
+            "strong",
+            {},
+            request.kind === "audio" ? "Sticker con sonido" : "Sticker normal"
+          ),
+          stickerStatusBadge(request.status)
+        ),
+        el("span", { class: "sticker-request-time" }, ago(request.createdAt))
+      ),
+      options.admin
+        ? el("span", { class: "sticker-request-user" }, request.accountLabel || "Cuenta")
+        : null,
+      request.note ? el("p", { class: "sticker-request-note" }, request.note) : null,
+      el(
+        "div",
+        { class: "sticker-request-meta" },
+        el("span", {}, `${formatBytes(request.size)} · ${video ? "video" : "imagen"}`),
+        el("span", {}, "·"),
+        stickerGroupNote(request)
+      ),
+      failure,
+      rejection,
+      actions
+    )
+  );
+}
+
+function renderStickerForm() {
+  const formState = state.stickerForm;
+  const fileInput = el("input", {
+    type: "file",
+    accept: formState.kind === "audio" ? "video/*" : "image/*,video/*",
+    disabled: formState.submitting,
+    onchange: event => {
+      const file = event.target.files?.[0] || null;
+      formState.file = file;
+      formState.error = "";
+      renderDashboard();
+    }
+  });
+  const fileBox = el(
+    "label",
+    { class: `sticker-file ${formState.file ? "has-file" : ""}`.trim() },
+    fileInput,
+    el("span", { class: "sticker-file-icon" }, icon(formState.file ? "check" : "plus", 18)),
+    el(
+      "span",
+      { class: "sticker-file-copy" },
+      el("strong", {}, formState.file ? formState.file.name : "Selecciona un archivo"),
+      el(
+        "small",
+        {},
+        formState.file
+          ? `${formState.kind === "audio" ? "Video" : "Archivo"} · ${formatBytes(formState.file.size)}`
+          : "JPG, PNG, WEBP, GIF o video. Máximo 16 MB."
+      )
+    )
+  );
+  const removeButton = formState.file
+    ? el(
+        "button",
+        {
+          class: "btn btn--ghost btn--small",
+          type: "button",
+          disabled: formState.submitting,
+          onclick: () => {
+            formState.file = null;
+            formState.error = "";
+            renderDashboard();
+          }
+        },
+        icon("x", 14),
+        "Quitar archivo"
+      )
+    : null;
+  const kindButton = (kind, title, text) =>
+    el(
+      "button",
+      {
+        class: `sticker-kind ${formState.kind === kind ? "is-active" : ""}`.trim(),
+        type: "button",
+        disabled: formState.submitting,
+        onclick: () => {
+          formState.kind = kind;
+          formState.error = "";
+          if (
+            kind === "audio" &&
+            formState.file &&
+            !String(formState.file.type || "").startsWith("video/")
+          ) {
+            formState.file = null;
+          }
+          renderDashboard();
+        }
+      },
+      el("strong", {}, title),
+      el("span", {}, text)
+    );
+  const note = el("textarea", {
+    class: "sticker-note",
+    maxlength: 500,
+    placeholder: "Mensaje opcional para el administrador",
+    disabled: formState.submitting
+  });
+  note.value = formState.note;
+  note.addEventListener("input", () => {
+    formState.note = note.value;
+  });
+  const error = formState.error
+    ? el("p", { class: "form-error" }, formState.error)
+    : null;
+
+  return el(
+    "section",
+    { class: "panel sticker-form-panel" },
+    el(
+      "div",
+      { class: "panel-head" },
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, "Nueva solicitud"),
+        el(
+          "p",
+          { class: "panel-sub" },
+          "El administrador la revisará y, si la aprueba, el bot principal la publicará en el canal."
+        )
+      )
+    ),
+    el(
+      "form",
+      { class: "sticker-form", onsubmit: submitStickerRequest },
+      el(
+        "div",
+        { class: "sticker-kinds" },
+        kindButton("normal", "Normal", "Imagen o video sin sonido"),
+        kindButton("audio", "Con sonido", "Video con audio")
+      ),
+      fileBox,
+      removeButton,
+      el(
+        "div",
+        { class: "field" },
+        el("label", {}, "Mensaje opcional (máx. 500)"),
+        note
+      ),
+      error,
+      el(
+        "button",
+        {
+          class: "btn btn--gold",
+          type: "submit",
+          disabled: formState.submitting || !formState.file
+        },
+        formState.submitting
+          ? el("span", { class: "spinner" })
+          : icon("spark", 16),
+        formState.submitting ? "Enviando..." : "Enviar solicitud"
+      )
+    )
+  );
+}
+
+function renderStickerInfoPanel() {
+  return el(
+    "aside",
+    { class: "panel sticker-info" },
+    el(
+      "div",
+      { class: "panel-head" },
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, "Cómo funciona"),
+        el("p", { class: "panel-sub" }, "Solo el bot principal publica en el canal.")
+      )
+    ),
+    el(
+      "div",
+      { class: "sticker-steps" },
+      step("01", "Envía tu archivo", "Adjunta una imagen o un video de hasta 16 MB."),
+      step("02", "Revisión", "La solicitud llega al grupo de revisión configurado."),
+      step("03", "Publicación", "Si se aprueba, el sticker se crea y se envía al canal.")
+    ),
+    el(
+      "p",
+      { class: "sticker-note-small" },
+      "El video normal se recorta a 6 s. Con sonido se usa el máximo configurado para STCH."
+    )
+  );
+}
+
+function renderStickerOwnPanel() {
+  const list = state.stickers || [];
+  const loading = state.stickerLoading && !state.stickerLoaded;
+  return el(
+    "section",
+    { class: "panel" },
+    el(
+      "div",
+      { class: "panel-head" },
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, "Mis solicitudes"),
+        el(
+          "p",
+          { class: "panel-sub" },
+          `${list.length} ${list.length === 1 ? "solicitud" : "solicitudes"} en tu historial.`
+        )
+      )
+    ),
+    loading
+      ? el("div", { class: "sticker-empty" }, el("span", { class: "spinner" }), "Cargando solicitudes...")
+      : list.length
+        ? el("div", { class: "sticker-request-list" }, list.map(item => renderStickerRequest(item)))
+        : el(
+            "div",
+            { class: "sticker-empty" },
+            icon("spark", 22),
+            el("strong", {}, "Aún no tienes solicitudes"),
+            el("p", {}, "Usa el formulario de arriba para enviar tu primer sticker.")
+          )
+  );
+}
+
+function renderStickerAdminPanel() {
+  const all = state.stickerAdmin || [];
+  const pending = all.filter(item =>
+    ["pending", "processing", "failed"].includes(item.status)
+  );
+  const history = all
+    .filter(item => ["done", "rejected"].includes(item.status))
+    .slice(0, 20);
+  const loading = state.stickerLoading && !state.stickerLoaded;
+  return el(
+    "section",
+    { class: "panel sticker-admin" },
+    el(
+      "div",
+      { class: "panel-head" },
+      el(
+        "div",
+        {},
+        el("h2", { class: "panel-title" }, "Revisión del administrador"),
+        el(
+          "p",
+          { class: "panel-sub" },
+          `${pending.length} ${pending.length === 1 ? "solicitud por revisar" : "solicitudes por revisar"}.`
+        )
+      )
+    ),
+    loading
+      ? el("div", { class: "sticker-empty" }, el("span", { class: "spinner" }), "Cargando revisión...")
+      : pending.length
+        ? el(
+            "div",
+            { class: "sticker-request-list" },
+            pending.map(item => renderStickerRequest(item, { admin: true }))
+          )
+        : el(
+            "div",
+            { class: "sticker-empty" },
+            icon("check", 22),
+            el("strong", {}, "Nada pendiente"),
+            el("p", {}, "Las nuevas solicitudes aparecerán aquí automáticamente.")
+          ),
+    history.length
+      ? el(
+          "div",
+          { class: "sticker-history" },
+          el("h3", {}, "Historial reciente"),
+          el(
+            "div",
+            { class: "sticker-request-list" },
+            history.map(item => renderStickerRequest(item, { admin: true }))
+          )
+        )
+      : null
+  );
+}
+
+function renderStickersView() {
+  return el(
+    "section",
+    { class: "sticker-view" },
+    state.stickerError
+      ? el(
+          "div",
+          { class: "sticker-error panel" },
+          icon("alert", 16),
+          el("span", {}, state.stickerError)
+        )
+      : null,
+    el("div", { class: "sticker-layout" }, renderStickerForm(), renderStickerInfoPanel()),
+    renderStickerOwnPanel(),
+    state.session?.role === "owner" ? renderStickerAdminPanel() : null
+  );
+}
+
+async function loadStickers(options = {}) {
+  if (!state.session || state.stickerLoading) return false;
+  state.stickerLoading = true;
+  try {
+    const own = await api("/stickers/requests");
+    state.stickers = Array.isArray(own.requests) ? own.requests : [];
+    if (state.session.role === "owner") {
+      const admin = await api("/stickers/admin/requests");
+      state.stickerAdmin = Array.isArray(admin.requests) ? admin.requests : [];
+    } else {
+      state.stickerAdmin = [];
+    }
+    state.stickerError = "";
+    state.stickerLoaded = true;
+    return true;
+  } catch (error) {
+    state.stickerError = error?.message || "No se pudieron cargar las solicitudes.";
+    state.stickerLoaded = true;
+    if (!options.silent) showError(error);
+    return false;
+  } finally {
+    state.stickerLoading = false;
+  }
+}
+
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo."));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function submitStickerRequest(event) {
+  event.preventDefault();
+  const formState = state.stickerForm;
+  if (formState.submitting) return;
+  formState.error = "";
+  if (!formState.file) {
+    formState.error = "Selecciona un archivo para enviar.";
+    renderDashboard();
+    return;
+  }
+  if (formState.file.size > 16 * 1024 * 1024) {
+    formState.error = "El archivo supera el límite de 16 MB.";
+    renderDashboard();
+    return;
+  }
+  if (formState.kind === "audio" && !String(formState.file.type || "").startsWith("video/")) {
+    formState.error = "Para enviar con sonido, selecciona un video con audio.";
+    renderDashboard();
+    return;
+  }
+  formState.submitting = true;
+  renderDashboard();
+  try {
+    const data = await readFileBase64(formState.file);
+    await api("/stickers/requests", "POST", {
+      kind: formState.kind,
+      mime: formState.file.type || "application/octet-stream",
+      filename: formState.file.name,
+      note: formState.note.trim(),
+      data
+    });
+    state.stickerForm = {
+      kind: "normal",
+      note: "",
+      file: null,
+      submitting: false,
+      error: ""
+    };
+    state.stickerLoaded = false;
+    await loadStickers({ silent: true });
+    renderDashboard();
+    toast("Solicitud enviada. El administrador la revisará.", "gold");
+  } catch (error) {
+    formState.submitting = false;
+    formState.error = error?.message || "No se pudo enviar la solicitud.";
+    renderDashboard();
+  }
+}
+
+async function reviewStickerRequest(request, action, button) {
+  let reason = "";
+  if (action === "reject") {
+    const value = window.prompt("Motivo del rechazo (opcional):", "");
+    if (value === null) return;
+    reason = value.trim();
+  } else if (!window.confirm("¿Aprobar esta solicitud y publicar el sticker en el canal?")) {
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.replaceChildren(
+      el("span", { class: "spinner" }),
+      action === "approve" ? "Aprobando" : "Rechazando"
+    );
+  }
+  try {
+    await api(
+      `/stickers/requests/${request.id}/${action}`,
+      "POST",
+      action === "reject" ? { reason } : {}
+    );
+    toast(
+      action === "approve"
+        ? "Solicitud aprobada. El bot la está publicando."
+        : "Solicitud rechazada.",
+      "gold"
+    );
+    await loadStickers({ silent: true });
+    if (state.session) renderDashboard();
+  } catch (error) {
+    showError(error);
+    if (state.session) renderDashboard();
+  }
 }
 
 function emptyBots() {
@@ -1479,6 +2056,18 @@ async function logout() {
   state.session = null;
   state.overview = null;
   state.authError = "";
+  state.stickers = [];
+  state.stickerAdmin = [];
+  state.stickerLoaded = false;
+  state.stickerLoading = false;
+  state.stickerError = "";
+  state.stickerForm = {
+    kind: "normal",
+    note: "",
+    file: null,
+    submitting: false,
+    error: ""
+  };
   stopPolling();
   window.history.replaceState({}, "", "/");
   renderLogin();
