@@ -40,6 +40,7 @@ import { decryptSecret } from './core/web/secrets.ts'
 import { sharedSubBotEnv } from './core/subbots/sharedEnv.ts'
 import { invalidateMainGroups, rememberMainGroup, syncMainGroups } from './core/subbots/mainGroups.ts'
 import { startSubBotWebServer } from './core/web/server.ts'
+import { handleStickerGroupApproval } from './core/web/stickerRequests.ts'
 import { getMultiServerController, stopMultiServerController } from './server/multiserver/service.ts'
 import { multiServerStore } from './server/multiserver/store.ts'
 import { logEvent } from './server/multiserver/logger.ts'
@@ -512,7 +513,8 @@ async function startBot() {
             const chat = normalizeJid(raw.key?.remoteJid)
             if (chat.endsWith('@g.us')) rememberMainGroup(chat)
             const m = await smsg(sock, raw)
-            await handler(sock, m)
+            const approved = await handleStickerGroupApproval(sock, m).catch(() => false)
+            if (!approved) await handler(sock, m)
           } catch (error: any) {
             console.log(chalk.gray(`[mensaje] ${error?.message || error}`))
             logEvent('error', {

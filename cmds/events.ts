@@ -16,6 +16,24 @@ async function memberName(sock: any, groupJid: string, jid: string, meta: any) {
   return participant?.notify || participant?.name || digits || 'Usuario'
 }
 
+function rulesBlock(rules: string) {
+  const text = String(rules || '').trim()
+  if (!text) return '│ Aún no hay reglas configuradas.'
+  return text
+    .split(/\r?\n/)
+    .map(line => `│ ${line}`.trimEnd())
+    .join('\n')
+}
+
+async function profilePicture(sock: any, jid: string) {
+  try {
+    const url = await sock.profilePictureUrl(jid, 'image')
+    return typeof url === 'string' && /^https?:\/\//i.test(url) ? url : ''
+  } catch {
+    return ''
+  }
+}
+
 export default async function groupEvents(sock: any, update: any) {
   const groupJid = String(update?.id || '')
   if (!groupJid.endsWith('@g.us')) return
@@ -35,6 +53,7 @@ export default async function groupEvents(sock: any, update: any) {
     if (!jid) continue
 
     const name = await memberName(sock, groupJid, jid, meta)
+    const rules = rulesBlock(chat.rules)
     const values = {
       nombre: name,
       mencion: `@${jidNumber(jid)}`,
@@ -42,10 +61,24 @@ export default async function groupEvents(sock: any, update: any) {
       id: jidNumber(jid),
       grupo: meta?.subject || chat.title || 'el grupo',
       miembros: String(meta?.participants?.length || 0),
+      reglas: rules,
     }
 
     const template = action === 'add' ? chat.welcome.message : chat.farewell.message
-    const text = renderTemplate(template, values)
+    let text = renderTemplate(template, values)
+    if (action === 'add' && chat.rules && !String(template).includes('{reglas}')) {
+      text = `${text}\n\n📜 *Reglas del grupo:*\n${rules}`
+    }
+
+    if (action === 'add') {
+      const picture = await profilePicture(sock, jid)
+      if (picture) {
+        const sent = await sock
+          .sendMessage(groupJid, { image: { url: picture }, caption: text, mentions: [jid] })
+          .catch(() => null)
+        if (sent) continue
+      }
+    }
 
     await sock
       .sendMessage(groupJid, { text, mentions: [jid] })

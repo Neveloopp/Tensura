@@ -105,7 +105,19 @@ function defaultUser(jid: string) {
   }
 }
 
-export const DEFAULT_WELCOME = 'Bienvenido, {nombre}, a {grupo}. Ya somos {miembros} miembros.'
+const LEGACY_DEFAULT_WELCOME = 'Bienvenido, {nombre}, a {grupo}. Ya somos {miembros} miembros.'
+export const DEFAULT_WELCOME = [
+  '╭─〔 ✦ BIENVENIDO/A ✦ 〕',
+  '│',
+  '│ Hola {mencion} 👋',
+  '│ Te damos la bienvenida a *{grupo}*.',
+  '│',
+  '│ ➛ Miembros: {miembros}',
+  '│',
+  '│ 📜 Reglas:',
+  '{reglas}',
+  '╰────────────',
+].join('\n')
 export const DEFAULT_FAREWELL = '{nombre} salió de {grupo}.'
 
 function defaultChat(jid: string, title = '') {
@@ -168,6 +180,7 @@ function normalizeChat(chat: any, jid: string, title = '') {
   out.id = jid
   out.title = out.title || title || ''
   out.welcome = { ...base.welcome, ...(out.welcome || {}) }
+  if (out.welcome.message === LEGACY_DEFAULT_WELCOME) out.welcome.message = DEFAULT_WELCOME
   out.farewell = { ...base.farewell, ...(out.farewell || {}) }
   out.rules = typeof out.rules === 'string' ? out.rules : ''
   out.moderation = { ...base.moderation, ...(out.moderation || {}) }

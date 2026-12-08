@@ -15,13 +15,7 @@ const state = {
   stickerLoaded: false,
   stickerLoading: false,
   stickerError: "",
-  stickerForm: {
-    kind: "normal",
-    note: "",
-    file: null,
-    submitting: false,
-    error: ""
-  }
+  stickerForm: createStickerForm()
 };
 
 const ICONS = {
@@ -1084,8 +1078,287 @@ function stickerGroupNote(request) {
 function stickerFormFocused() {
   const active = document.activeElement;
   if (!active) return false;
+  if (active.closest(".sticker-editor")) return true;
   if (active.tagName === "TEXTAREA") return Boolean(active.closest(".sticker-form"));
   return active.tagName === "INPUT" && active.type === "file";
+}
+
+function createStickerForm() {
+  return {
+    kind: "normal",
+    note: "",
+    file: null,
+    previewUrl: "",
+    edit: {
+      ready: false,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      duration: 0,
+      zoom: 1,
+      offsetX: 0,
+      offsetY: 0,
+      trimStart: 0,
+      trimEnd: 0,
+      trimInitialized: false,
+      crop: null
+    },
+    submitting: false,
+    error: ""
+  };
+}
+
+function stickerMaxClip(kind) {
+  return kind === "audio" ? 25 : 6;
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function formatClipTime(value) {
+  const total = Math.max(0, Number(value) || 0);
+  const minutes = Math.floor(total / 60);
+  const seconds = Math.floor(total % 60);
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function selectStickerFile(formState, file) {
+  if (formState.previewUrl) URL.revokeObjectURL(formState.previewUrl);
+  formState.file = file || null;
+  formState.previewUrl = file ? URL.createObjectURL(file) : "";
+  formState.edit = createStickerForm().edit;
+  formState.error = "";
+}
+
+function resetStickerForm() {
+  const formState = state.stickerForm;
+  if (formState?.previewUrl) URL.revokeObjectURL(formState.previewUrl);
+  state.stickerForm = createStickerForm();
+}
+
+function renderStickerEditor(formState) {
+  if (!formState.file || !formState.previewUrl) return null;
+  const edit = formState.edit;
+  const isVideo = String(formState.file.type || "").startsWith("video/");
+  const maxClip = stickerMaxClip(formState.kind);
+  const frame = el("div", { class: "sticker-editor-frame" });
+  const media = isVideo
+    ? el("video", {
+        class: "sticker-editor-media",
+        src: formState.previewUrl,
+        muted: true,
+        loop: true,
+        autoplay: true,
+        playsinline: true
+      })
+    : el("img", {
+        class: "sticker-editor-media",
+        src: formState.previewUrl,
+        alt: "Vista previa para recortar"
+      });
+  frame.append(media);
+
+  const apply = () => {
+    if (!edit.naturalWidth || !edit.naturalHeight) return;
+    const box = frame.clientWidth || 300;
+    const cover = Math.max(box / edit.naturalWidth, box / edit.naturalHeight);
+    const scale = cover * edit.zoom;
+    const renderedWidth = edit.naturalWidth * scale;
+    const renderedHeight = edit.naturalHeight * scale;
+    const maxX = Math.max(0, (renderedWidth - box) / 2);
+    const maxY = Math.max(0, (renderedHeight - box) / 2);
+    edit.offsetX = clampNumber(edit.offsetX, -maxX, maxX);
+    edit.offsetY = clampNumber(edit.offsetY, -maxY, maxY);
+    media.style.width = `${renderedWidth}px`;
+    media.style.height = `${renderedHeight}px`;
+    media.style.transform = `translate(calc(-50% + ${edit.offsetX}px), calc(-50% + ${edit.offsetY}px))`;
+    const left = (box - renderedWidth) / 2 + edit.offsetX;
+    const top = (box - renderedHeight) / 2 + edit.offsetY;
+    const rawSize = box / scale;
+    let x = Math.max(0, Math.min(edit.naturalWidth - 2, Math.round(-left / scale)));
+    let y = Math.max(0, Math.min(edit.naturalHeight - 2, Math.round(-top / scale)));
+    let size = Math.max(2, Math.min(Math.round(rawSize), edit.naturalWidth - x, edit.naturalHeight - y));
+    edit.crop = { x, y, size };
+  };
+
+  const ready = () => {
+    edit.naturalWidth = isVideo ? media.videoWidth : media.naturalWidth;
+    edit.naturalHeight = isVideo ? media.videoHeight : media.naturalHeight;
+    const duration = isVideo ? Number(media.duration) : 0;
+    edit.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    if (isVideo && edit.duration > 0) {
+      if (!edit.trimInitialized) {
+        edit.trimStart = 0;
+        edit.trimEnd = Math.min(edit.duration, maxClip);
+        edit.trimInitialized = true;
+      } else {
+        edit.trimEnd = Math.min(
+          edit.duration,
+          Math.max(edit.trimStart + 0.5, Math.min(edit.trimEnd, edit.trimStart + maxClip))
+        );
+      }
+    }
+    if (startInput) startInput.value = String(edit.trimStart);
+    if (endInput) endInput.value = String(edit.trimEnd);
+    edit.ready = true;
+    apply();
+    syncTrim();
+  };
+  media.addEventListener(isVideo ? "loadedmetadata" : "load", ready);
+
+  let drag = null;
+  frame.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    drag = {
+      x: event.clientX,
+      y: event.clientY,
+      offsetX: edit.offsetX,
+      offsetY: edit.offsetY
+    };
+    frame.setPointerCapture?.(event.pointerId);
+    frame.classList.add("is-dragging");
+  });
+  frame.addEventListener("pointermove", event => {
+    if (!drag) return;
+    edit.offsetX = drag.offsetX + (event.clientX - drag.x);
+    edit.offsetY = drag.offsetY + (event.clientY - drag.y);
+    apply();
+  });
+  const endDrag = () => {
+    drag = null;
+    frame.classList.remove("is-dragging");
+  };
+  frame.addEventListener("pointerup", endDrag);
+  frame.addEventListener("pointercancel", endDrag);
+
+  const zoom = el("input", {
+    class: "sticker-editor-range",
+    type: "range",
+    min: "1",
+    max: "3",
+    step: "0.05",
+    value: String(edit.zoom),
+    "aria-label": "Zoom del recorte"
+  });
+  zoom.addEventListener("input", () => {
+    edit.zoom = Number(zoom.value) || 1;
+    apply();
+  });
+
+  const reset = el(
+    "button",
+    {
+      class: "btn btn--ghost btn--small",
+      type: "button",
+      onclick: () => {
+        edit.zoom = 1;
+        edit.offsetX = 0;
+        edit.offsetY = 0;
+        zoom.value = "1";
+        if (isVideo && edit.duration > 0) {
+          edit.trimStart = 0;
+          edit.trimEnd = Math.min(edit.duration, maxClip);
+          syncTrim();
+        }
+        apply();
+      }
+    },
+    icon("refresh", 14),
+    "Centrar"
+  );
+
+  const trimWrap = el("div", { class: "sticker-editor-trim" });
+  let startInput = null;
+  let endInput = null;
+  let trimLabel = null;
+  const syncTrim = (changed = "end") => {
+    if (!startInput || !endInput || !trimLabel) return;
+    const gap = edit.duration >= 1 ? 0.5 : 0.1;
+    let start = Number(startInput.value);
+    let end = Number(endInput.value);
+    if (!Number.isFinite(start)) start = edit.trimStart;
+    if (!Number.isFinite(end)) end = edit.trimEnd;
+    start = clampNumber(start, 0, Math.max(0, edit.duration - gap));
+    if (changed === "start" && (end <= start || end > start + maxClip)) {
+      end = Math.min(edit.duration, start + maxClip);
+    }
+    if (end < start + gap) end = Math.min(edit.duration, start + gap);
+    if (end > start + maxClip) end = Math.min(edit.duration, start + maxClip);
+    if (end > edit.duration) end = edit.duration;
+    edit.trimStart = start;
+    edit.trimEnd = end;
+    startInput.value = String(start);
+    endInput.value = String(end);
+    startInput.max = String(Math.max(0, edit.duration - gap));
+    endInput.min = String(start + gap);
+    endInput.max = String(Math.min(edit.duration, start + maxClip));
+    trimLabel.textContent = `Inicio ${formatClipTime(edit.trimStart)} · Fin ${formatClipTime(edit.trimEnd)}`;
+  };
+
+  if (isVideo) {
+    startInput = el("input", {
+      class: "sticker-editor-range",
+      type: "range",
+      min: "0",
+      max: String(Math.max(0, edit.duration - 0.5)),
+      step: "0.1",
+      value: String(edit.trimStart),
+      "aria-label": "Inicio del recorte"
+    });
+    endInput = el("input", {
+      class: "sticker-editor-range",
+      type: "range",
+      min: "0.5",
+      max: String(Math.max(0.5, edit.duration)),
+      step: "0.1",
+      value: String(edit.trimEnd),
+      "aria-label": "Fin del recorte"
+    });
+    startInput.addEventListener("input", () => syncTrim("start"));
+    endInput.addEventListener("input", () => syncTrim("end"));
+    trimLabel = el("span", { class: "sticker-editor-label" }, "Recorte de video");
+    trimWrap.append(
+      el(
+        "div",
+        { class: "sticker-editor-row" },
+        el("span", { class: "sticker-editor-label" }, "Inicio"),
+        startInput
+      ),
+      el(
+        "div",
+        { class: "sticker-editor-row" },
+        el("span", { class: "sticker-editor-label" }, "Fin"),
+        endInput
+      ),
+      trimLabel,
+      el(
+        "small",
+        { class: "sticker-editor-hint" },
+        formState.kind === "audio"
+          ? `Máximo ${maxClip} s para sticker con sonido.`
+          : `Máximo ${maxClip} s para sticker normal.`
+      )
+    );
+  }
+
+  return el(
+    "div",
+    { class: "sticker-editor" },
+    frame,
+    el(
+      "div",
+      { class: "sticker-editor-tools" },
+      el("span", { class: "sticker-editor-hint" }, "Arrastra para encuadrar. El sticker será cuadrado."),
+      el(
+        "div",
+        { class: "sticker-editor-row" },
+        el("span", { class: "sticker-editor-label" }, "Zoom"),
+        zoom,
+        reset
+      )
+    ),
+    trimWrap
+  );
 }
 
 function renderStickerRequest(request, options = {}) {
@@ -1188,8 +1461,7 @@ function renderStickerForm() {
     disabled: formState.submitting,
     onchange: event => {
       const file = event.target.files?.[0] || null;
-      formState.file = file;
-      formState.error = "";
+      selectStickerFile(formState, file);
       renderDashboard();
     }
   });
@@ -1206,7 +1478,7 @@ function renderStickerForm() {
         "small",
         {},
         formState.file
-          ? `${formState.kind === "audio" ? "Video" : "Archivo"} · ${formatBytes(formState.file.size)}`
+          ? `${formState.kind === "audio" ? "Video" : "Archivo"} · ${formatBytes(formState.file.size)} · ajusta el recorte abajo`
           : "JPG, PNG, WEBP, GIF o video. Máximo 16 MB."
       )
     )
@@ -1219,8 +1491,7 @@ function renderStickerForm() {
           type: "button",
           disabled: formState.submitting,
           onclick: () => {
-            formState.file = null;
-            formState.error = "";
+            selectStickerFile(formState, null);
             renderDashboard();
           }
         },
@@ -1243,7 +1514,14 @@ function renderStickerForm() {
             formState.file &&
             !String(formState.file.type || "").startsWith("video/")
           ) {
-            formState.file = null;
+            selectStickerFile(formState, null);
+          } else if (formState.edit.ready && formState.edit.duration > 0) {
+            const max = stickerMaxClip(kind);
+            const edit = formState.edit;
+            edit.trimEnd = Math.min(
+              edit.duration,
+              Math.max(edit.trimStart + 0.5, Math.min(edit.trimEnd, edit.trimStart + max))
+            );
           }
           renderDashboard();
         }
@@ -1264,6 +1542,7 @@ function renderStickerForm() {
   const error = formState.error
     ? el("p", { class: "form-error" }, formState.error)
     : null;
+  const editor = renderStickerEditor(formState);
 
   return el(
     "section",
@@ -1278,7 +1557,7 @@ function renderStickerForm() {
         el(
           "p",
           { class: "panel-sub" },
-          "El administrador la revisará y, si la aprueba, el bot principal la publicará en el canal."
+          "Recorta y ajusta el encuadre antes de enviarla. El administrador la revisará y el bot la publicará en el canal."
         )
       )
     ),
@@ -1293,6 +1572,7 @@ function renderStickerForm() {
       ),
       fileBox,
       removeButton,
+      editor,
       el(
         "div",
         { class: "field" },
@@ -1333,8 +1613,8 @@ function renderStickerInfoPanel() {
     el(
       "div",
       { class: "sticker-steps" },
-      step("01", "Envía tu archivo", "Adjunta una imagen o un video de hasta 16 MB."),
-      step("02", "Revisión", "La solicitud llega al grupo de revisión configurado."),
+      step("01", "Envía tu archivo", "Adjunta una imagen o un video de hasta 16 MB y ajusta el recorte."),
+      step("02", "Revisión", "La solicitud llega al grupo configurado; cualquier miembro puede responder *aprobado*."),
       step("03", "Publicación", "Si se aprueba, el sticker se crea y se envía al canal.")
     ),
     el(
@@ -1511,6 +1791,17 @@ async function submitStickerRequest(event) {
     renderDashboard();
     return;
   }
+  if (!formState.edit.ready) {
+    formState.error = "Espera a que cargue la vista previa para poder recortar el archivo.";
+    renderDashboard();
+    return;
+  }
+  const edit = formState.edit;
+  const payloadEdit = {};
+  if (edit.crop) payloadEdit.crop = edit.crop;
+  if (String(formState.file.type || "").startsWith("video/") && edit.duration > 0) {
+    payloadEdit.trim = { start: edit.trimStart, end: edit.trimEnd };
+  }
   formState.submitting = true;
   renderDashboard();
   try {
@@ -1520,15 +1811,10 @@ async function submitStickerRequest(event) {
       mime: formState.file.type || "application/octet-stream",
       filename: formState.file.name,
       note: formState.note.trim(),
+      edit: Object.keys(payloadEdit).length ? payloadEdit : undefined,
       data
     });
-    state.stickerForm = {
-      kind: "normal",
-      note: "",
-      file: null,
-      submitting: false,
-      error: ""
-    };
+    resetStickerForm();
     state.stickerLoaded = false;
     await loadStickers({ silent: true });
     renderDashboard();
@@ -2061,13 +2347,7 @@ async function logout() {
   state.stickerLoaded = false;
   state.stickerLoading = false;
   state.stickerError = "";
-  state.stickerForm = {
-    kind: "normal",
-    note: "",
-    file: null,
-    submitting: false,
-    error: ""
-  };
+  resetStickerForm();
   stopPolling();
   window.history.replaceState({}, "", "/");
   renderLogin();

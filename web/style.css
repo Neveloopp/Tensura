@@ -2973,6 +2973,89 @@ img {
   font-size: 12.5px;
 }
 
+.sticker-editor {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-2);
+}
+
+.sticker-editor-frame {
+  position: relative;
+  width: min(100%, 320px);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: #000;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.sticker-editor-frame.is-dragging {
+  cursor: grabbing;
+}
+
+.sticker-editor-frame::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35);
+  content: "";
+  pointer-events: none;
+}
+
+.sticker-editor-media {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  max-width: none;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.sticker-editor-tools,
+.sticker-editor-trim {
+  display: grid;
+  gap: 9px;
+}
+
+.sticker-editor-trim {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.sticker-editor-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+}
+
+.sticker-editor-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sticker-editor-hint {
+  color: var(--muted-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.sticker-editor-range {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
 @media (max-width: 860px) {
   .sticker-layout {
     grid-template-columns: minmax(0, 1fr);

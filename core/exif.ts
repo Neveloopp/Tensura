@@ -4,7 +4,7 @@
  */
 import fs from 'fs'
 import { spawn } from 'child_process'
-import { ensureTmpDir, tempFile } from './utils.ts'
+import { ensureTmpDir, extensionFromMime, tempFile } from './utils.ts'
 
 const FFMPEG_THREAD_ARGS = ['-threads', '1', '-filter_threads', '1', '-filter_complex_threads', '1']
 
@@ -27,6 +27,11 @@ export interface StickerMetadata {
   author?: string
   emojis?: string[]
   categories?: string[]
+}
+
+export type StickerMediaEdit = {
+  crop?: { x?: number; y?: number; size?: number }
+  trim?: { start?: number; end?: number }
 }
 
 function run(command: string, args: string[], timeoutMs = 120000): Promise<{ stdout: string; stderr: string }> {
@@ -592,4 +597,105 @@ export async function convertVideoToStickerFile(inputPath: string, outputPath: s
   const seconds = Math.max(1, Math.min(maxSeconds, duration))
   const colorArgs = await videoColorFixArgs(inputPath)
   return encodeAnimatedSticker(inputPath, outputPath, seconds, 20, 50, colorArgs)
+}
+
+async function probeDimensions(inputPath: string): Promise<{ width: number; height: number }> {
+  const { stdout } = await run('ffprobe', [
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height',
+    '-of', 'json',
+    inputPath,
+  ])
+  const stream = JSON.parse(stdout)?.streams?.[0] || {}
+  const width = Number(stream.width)
+  const height = Number(stream.height)
+  if (!(width > 0 && height > 0)) {
+    throw new Error('No pude leer las dimensiones del archivo.')
+  }
+  return { width, height }
+}
+
+export async function editMediaForSticker(
+  data: Buffer,
+  mime: string,
+  edit: StickerMediaEdit
+): Promise<{ data: Buffer; mime: string }> {
+  const isAnimated = mime.startsWith('video/') || mime === 'image/gif'
+  const crop = edit?.crop
+  const trim = edit?.trim
+  const wantsCrop = Boolean(crop && Number.isFinite(Number(crop.size)) && Number(crop.size) > 0)
+  const wantsTrim =
+    isAnimated &&
+    Boolean(trim && Number.isFinite(Number(trim.start)) && Number.isFinite(Number(trim.end)))
+
+  if (!wantsCrop && !wantsTrim) return { data, mime }
+
+  ensureTmpDir()
+  const inputPath = tempFile('sticker-edit-input', extensionFromMime(mime, '.bin'))
+  const outputMime = isAnimated ? 'video/mp4' : 'image/png'
+  const outputPath = tempFile('sticker-edit-output', isAnimated ? '.mp4' : '.png')
+  fs.writeFileSync(inputPath, data)
+
+  try {
+    let cropFilter = ''
+    if (wantsCrop) {
+      const dimensions = await probeDimensions(inputPath)
+      let size = Math.max(2, Math.min(Math.round(Number(crop?.size) || 0), dimensions.width, dimensions.height))
+      size = Math.max(2, Math.floor(size / 2) * 2)
+      const x = Math.max(0, Math.min(dimensions.width - size, Math.round(Number(crop?.x) || 0)))
+      const y = Math.max(0, Math.min(dimensions.height - size, Math.round(Number(crop?.y) || 0)))
+      cropFilter = `crop=${size}:${size}:${x}:${y},scale=512:512`
+    }
+
+    if (!isAnimated) {
+      const filter =
+        cropFilter ||
+        'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1'
+      await run('ffmpeg', [
+        '-y',
+        ...FFMPEG_THREAD_ARGS,
+        '-i', inputPath,
+        '-vf', filter,
+        '-frames:v', '1',
+        '-an',
+        outputPath,
+      ])
+      return { data: fs.readFileSync(outputPath), mime: outputMime }
+    }
+
+    const total = await probeDuration(inputPath).catch(() => 0)
+    let start = Math.max(0, Number(trim?.start) || 0)
+    let end = Number(trim?.end)
+    if (!Number.isFinite(end) || end <= start) {
+      end = total > start ? total : start + 1
+    }
+    if (total > 0) {
+      start = Math.min(start, Math.max(0, total - 0.1))
+      end = Math.min(end, total)
+    }
+    const duration = Math.max(0.2, Math.min(60, end - start))
+    const filter =
+      cropFilter ||
+      'scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000,setsar=1'
+    const args = ['-y', ...FFMPEG_THREAD_ARGS]
+    if (start > 0) args.push('-ss', String(start))
+    args.push('-i', inputPath, '-t', String(duration), '-vf', filter, '-map', '0:v:0')
+    if (mime !== 'image/gif') args.push('-map', '0:a:0?', '-c:a', 'aac', '-b:a', '128k')
+    else args.push('-an')
+    args.push(
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '23',
+      '-pix_fmt', 'yuv420p',
+      '-movflags', '+faststart',
+      '-avoid_negative_ts', 'make_zero',
+      outputPath
+    )
+    await run('ffmpeg', args)
+    return { data: fs.readFileSync(outputPath), mime: outputMime }
+  } finally {
+    fs.rmSync(inputPath, { force: true })
+    fs.rmSync(outputPath, { force: true })
+  }
 }

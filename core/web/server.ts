@@ -7,11 +7,12 @@ import type { SubBotManager, SubBotView } from '../subbots/manager.ts'
 import { webAccountStore, type WebAccount, type WebAccountRole } from './accounts.ts'
 import { decryptSecret, encryptSecret, maskSecret } from './secrets.ts'
 import { purgeEnforced, purgeUnregistered, preRegistrationDeadline } from './preRegistration.ts'
+import { editMediaForSticker } from '../exif.ts'
 import {
-  checkStickerChannel,
+  approveStickerRequest,
   checkStickerGroup,
   notifyStickerRequestGroup,
-  processStickerRequest,
+  rejectStickerRequest,
   stickerRequestStore,
   stickerRequestView,
 } from './stickerRequests.ts'
@@ -915,7 +916,7 @@ export class SubBotWebServer {
       if (Math.ceil((data.length * 3) / 4) > MAX_STICKER_MEDIA_BYTES) {
         return json(res, 413, { ok: false, error: 'El archivo supera el límite de 16 MB.' })
       }
-      const media = Buffer.from(data, 'base64')
+      let media: Buffer = Buffer.from(data, 'base64')
       if (!media.length || media.length > MAX_STICKER_MEDIA_BYTES) {
         return json(res, 413, { ok: false, error: 'El archivo está vacío o supera el límite de 16 MB.' })
       }
@@ -924,6 +925,19 @@ export class SubBotWebServer {
           ok: false,
           error: 'El archivo no coincide con su formato. Vuelve a seleccionarlo.',
         })
+      }
+      const edit = body?.edit && typeof body.edit === 'object' ? body.edit : null
+      if (edit) {
+        try {
+          const edited = await editMediaForSticker(media, mime, edit)
+          media = edited.data
+          mime = edited.mime
+        } catch (error: any) {
+          return json(res, 400, {
+            ok: false,
+            error: String(error?.message || 'No se pudo aplicar el recorte al archivo.'),
+          })
+        }
       }
       const account = await webAccountStore.getById(session.accountId)
       const accountLabel =
@@ -978,37 +992,25 @@ export class SubBotWebServer {
         return json(res, 403, { ok: false, error: 'Solo el administrador puede revisar solicitudes.' })
       }
       if (!this.requireSession(req, res, true)) return
-      const request = stickerRequestStore.get(stickerReviewMatch[1])
-      if (!request) return json(res, 404, { ok: false, error: 'Solicitud no encontrada.' })
       if (stickerReviewMatch[2] === 'approve') {
-        if (!['pending', 'failed'].includes(request.status)) {
-          return json(res, 409, { ok: false, error: 'Esta solicitud ya fue revisada.' })
-        }
-        const ready = checkStickerChannel()
-        if (!ready.ok) return json(res, ready.status, { ok: false, error: ready.error })
-        const updated = stickerRequestStore.update(request.id, {
-          status: 'processing',
-          reviewedAt: new Date().toISOString(),
-          reviewedBy: session.accountId,
-          error: '',
-          rejectReason: '',
+        const result = approveStickerRequest(stickerReviewMatch[1], session.accountId)
+        if (!result.ok) return json(res, result.status, { ok: false, error: result.error })
+        return json(res, result.status, {
+          ok: true,
+          request: stickerRequestView(result.request as any),
         })
-        void processStickerRequest(request.id)
-        return json(res, 202, { ok: true, request: stickerRequestView(updated || request) })
-      }
-      if (['done', 'processing', 'rejected'].includes(request.status)) {
-        return json(res, 409, { ok: false, error: 'Esta solicitud ya fue revisada.' })
       }
       const body = await readJson(req, 4 * 1024)
-      const reason = String(body?.reason || '').slice(0, 300)
-      const updated = stickerRequestStore.update(request.id, {
-        status: 'rejected',
-        reviewedAt: new Date().toISOString(),
-        reviewedBy: session.accountId,
-        rejectReason: reason,
-        error: '',
+      const result = rejectStickerRequest(
+        stickerReviewMatch[1],
+        session.accountId,
+        String(body?.reason || '')
+      )
+      if (!result.ok) return json(res, result.status, { ok: false, error: result.error })
+      return json(res, result.status, {
+        ok: true,
+        request: stickerRequestView(result.request as any),
       })
-      return json(res, 200, { ok: true, request: stickerRequestView(updated || request) })
     }
 
     if (pathname === '/api/raylais/key' && method === 'POST') {

@@ -5,7 +5,7 @@ import { getChannelConfig, type ChannelConfig } from '../channel.ts'
 import { createStickerBuffer, probeDuration, type StickerMetadata } from '../exif.ts'
 import { sendAudioSticker } from '../audioSticker.ts'
 import { getSettings } from '../system/database.ts'
-import { extensionFromMime, normalizeJid, removeFile, tempFile } from '../utils.ts'
+import { extensionFromMime, jidNumber, normalizeJid, removeFile, tempFile } from '../utils.ts'
 
 export type StickerRequestKind = 'normal' | 'audio'
 export type StickerRequestStatus = 'pending' | 'processing' | 'done' | 'rejected' | 'failed'
@@ -158,6 +158,12 @@ class StickerRequestStore {
     return this.requests.find(request => request.id === id) || null
   }
 
+  findByGroupMessageId(messageId: string): StickerRequest | null {
+    const id = String(messageId || '')
+    if (!id) return null
+    return this.requests.find(request => request.groupMessageId === id) || null
+  }
+
   countActive(accountId: string): number {
     return this.requests.filter(
       request =>
@@ -305,6 +311,8 @@ function requestCaption(request: StickerRequest) {
   ]
   if (request.note) lines.push(`Mensaje: ${request.note}`)
   lines.push(`ID: ${request.id}`)
+  lines.push('')
+  lines.push('Responde a este mensaje con: aprobado')
   return lines.join('\n').slice(0, 1000)
 }
 
@@ -339,6 +347,84 @@ export async function notifyStickerRequestGroup(id: string) {
       groupError: String(error?.message || error).slice(0, 300),
     })
   }
+}
+
+export type StickerReviewResult = {
+  ok: boolean
+  status: number
+  error?: string
+  request?: StickerRequest
+}
+
+export function approveStickerRequest(id: string, reviewedBy: string): StickerReviewResult {
+  const request = stickerRequestStore.get(id)
+  if (!request) return { ok: false, status: 404, error: 'Solicitud no encontrada.' }
+  if (!['pending', 'failed'].includes(request.status)) {
+    return { ok: false, status: 409, error: 'Esta solicitud ya fue revisada.' }
+  }
+  const ready = checkStickerChannel()
+  if (!ready.ok) return { ok: false, status: ready.status, error: ready.error }
+  const updated = stickerRequestStore.update(request.id, {
+    status: 'processing',
+    reviewedAt: new Date().toISOString(),
+    reviewedBy: clean(reviewedBy, 80),
+    error: '',
+    rejectReason: '',
+  })
+  void processStickerRequest(request.id)
+  return { ok: true, status: 202, request: updated || request }
+}
+
+export function rejectStickerRequest(
+  id: string,
+  reviewedBy: string,
+  reason = ''
+): StickerReviewResult {
+  const request = stickerRequestStore.get(id)
+  if (!request) return { ok: false, status: 404, error: 'Solicitud no encontrada.' }
+  if (['done', 'processing', 'rejected'].includes(request.status)) {
+    return { ok: false, status: 409, error: 'Esta solicitud ya fue revisada.' }
+  }
+  const updated = stickerRequestStore.update(request.id, {
+    status: 'rejected',
+    reviewedAt: new Date().toISOString(),
+    reviewedBy: clean(reviewedBy, 80),
+    rejectReason: clean(reason, 300),
+    error: '',
+  })
+  return { ok: true, status: 200, request: updated || request }
+}
+
+export async function handleStickerGroupApproval(sock: any, m: any): Promise<boolean> {
+  if (!m?.isGroup || m.fromMe) return false
+  if (!/^aprobado[.!]*$/i.test(String(m.text || '').trim())) return false
+  const quotedId = String(m.quoted?.id || '')
+  if (!quotedId) return false
+  const request = stickerRequestStore.findByGroupMessageId(quotedId)
+  if (!request || !['pending', 'failed'].includes(request.status)) return false
+  const botId = normalizeJid(sock?.user?.id || '')
+  if (!botId) return false
+  const config = getChannelConfig(getSettings(botId))
+  if (!config.enabled || !config.group || normalizeJid(m.chat) !== normalizeJid(config.group)) {
+    return false
+  }
+  const result = approveStickerRequest(request.id, `group:${jidNumber(m.sender)}`)
+  if (result.ok) {
+    const mention = `@${jidNumber(m.sender)}`
+    await sock
+      .sendMessage(
+        m.chat,
+        {
+          text: `✅ *Solicitud aprobada* por ${mention}. Publicando en el canal...`,
+          mentions: [m.sender],
+        },
+        { quoted: m.raw }
+      )
+      .catch(() => null)
+  } else {
+    await m.reply(`(>_<) ${result.error}`).catch(() => null)
+  }
+  return true
 }
 
 export async function processStickerRequest(id: string) {
