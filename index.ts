@@ -34,7 +34,6 @@ import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
-import { startSubBotMenuProbe } from './core/subbots/menuProbe.ts'
 import { subBotStore } from './core/subbots/store.ts'
 import { webAccountStore } from './core/web/accounts.ts'
 import { decryptSecret } from './core/web/secrets.ts'
@@ -51,7 +50,6 @@ let useCode = false
 let phoneNumber = ''
 let starting = false
 let mainTestSent = false
-let menuProbeStop: (() => void) | null = null
 let schedulerTimer: any = null
 let webServer: Awaited<ReturnType<typeof startSubBotWebServer>> | null = null
 let servicesStopped = false
@@ -59,8 +57,6 @@ let servicesStopped = false
 async function stopServices() {
   if (servicesStopped) return
   servicesStopped = true
-  menuProbeStop?.()
-  menuProbeStop = null
   try {
     flushDB()
   } catch {}
@@ -382,8 +378,6 @@ async function startBot() {
 
         if (schedulerTimer) clearInterval(schedulerTimer)
         schedulerTimer = startGroupScheduler(sock)
-        menuProbeStop?.()
-        menuProbeStop = startSubBotMenuProbe(subBotManager, sock)
         void syncMainGroups(true)
 
         console.log(
@@ -412,8 +406,6 @@ async function startBot() {
           clearInterval(schedulerTimer)
           schedulerTimer = null
         }
-        menuProbeStop?.()
-        menuProbeStop = null
 
         const error = lastDisconnect?.error as any
         const reason = Number(
