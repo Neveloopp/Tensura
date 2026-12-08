@@ -1,7 +1,7 @@
 import { getMultiServerController } from '../../server/multiserver/service.ts'
 import { subBotManager } from '../../core/subbots/manager.ts'
 import {
-  isPreRegistered,
+  isRaylaisRegistered,
   preRegistrationDeadline,
   purgeEnforced,
   purgeUnregistered,
@@ -20,13 +20,13 @@ async function summary(dryRun: boolean) {
   })
   const accounts = await webAccountStore.list()
   const bots = await subBotStore.list()
-  const registered = accounts.filter(isPreRegistered).length
+  const registered = accounts.filter(isRaylaisRegistered).length
   const lines = [
     '╭─〔 PRE-REGISTRO · RAYLAIS 〕',
     `│ Modo: ${dryRun ? 'simulación' : 'BORRADO EJECUTADO'}`,
     `│ Fecha límite: ${new Date(preRegistrationDeadline()).toLocaleString('es')}`,
     `│ Borrado automático: ${purgeEnforced() ? 'activo' : 'desactivado'}`,
-    `│ Cuentas pre-registradas: ${registered}/${accounts.length}`,
+    `│ Cuentas registradas en Raylais: ${registered}/${accounts.length}`,
     `│ Sub bots: ${bots.length} · a borrar: ${result.bots.length}`,
     `│ Cuentas a borrar: ${result.accounts.length} · protegidas: ${result.protectedAccounts}`,
   ]

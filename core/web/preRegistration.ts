@@ -35,8 +35,8 @@ export function preRegistrationDeadline(): number {
   return Number.isFinite(parsed) ? parsed : Date.parse('2026-12-08T23:59:59-05:00')
 }
 
-export function isPreRegistered(account: WebAccount | null | undefined): boolean {
-  return Boolean(account?.oauthSub && account?.raylaisKeyEnc && account?.preRegisteredAt)
+export function isRaylaisRegistered(account: WebAccount | null | undefined): boolean {
+  return Boolean(account?.oauthSub)
 }
 
 function protectedPhones(): Set<string> {
@@ -67,7 +67,7 @@ export async function purgeUnregistered(
   const protectedIds = new Set(
     accounts.filter(account => isProtected(account, phones)).map(account => account.id)
   )
-  const kept = new Set(accounts.filter(isPreRegistered).map(account => account.id))
+  const kept = new Set(accounts.filter(isRaylaisRegistered).map(account => account.id))
   const safe = new Set([...kept, ...protectedIds])
   const doomedAccounts = accounts.filter(account => !safe.has(account.id))
   const doomedIds = new Set(doomedAccounts.map(account => account.id))
