@@ -34,6 +34,7 @@ import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
+import { startSubBotMenuProbe } from './core/subbots/menuProbe.ts'
 import { subBotStore } from './core/subbots/store.ts'
 import { webAccountStore } from './core/web/accounts.ts'
 import { decryptSecret } from './core/web/secrets.ts'
@@ -50,7 +51,7 @@ let useCode = false
 let phoneNumber = ''
 let starting = false
 let mainTestSent = false
-let mainProbeSent = false
+let menuProbeStop: (() => void) | null = null
 let schedulerTimer: any = null
 let webServer: Awaited<ReturnType<typeof startSubBotWebServer>> | null = null
 let servicesStopped = false
@@ -58,6 +59,8 @@ let servicesStopped = false
 async function stopServices() {
   if (servicesStopped) return
   servicesStopped = true
+  menuProbeStop?.()
+  menuProbeStop = null
   try {
     flushDB()
   } catch {}
@@ -325,29 +328,6 @@ async function startBot() {
               )
           }
         }
-        if (!mainProbeSent) {
-          const probeBot = multiServerStore.assignments().slice(-1)[0]?.botId
-          if (probeBot) {
-            mainProbeSent = true
-            const probeJid = `${String(probeBot).replace(/\D/g, '')}@s.whatsapp.net`
-            void sock
-              .sendMessage(probeJid, { text: 'menu' })
-              .then(() =>
-                logEvent('info', {
-                  scope: 'main',
-                  event: 'probe-sent',
-                  message: `Prueba de recepción enviada a ${probeJid}.`,
-                })
-              )
-              .catch((error: any) =>
-                logEvent('warn', {
-                  scope: 'main',
-                  event: 'probe-failed',
-                  message: error?.message || String(error),
-                })
-              )
-          }
-        }
         if (target && !target.startsWith('@')) {
           void (async () => {
             try {
@@ -402,6 +382,8 @@ async function startBot() {
 
         if (schedulerTimer) clearInterval(schedulerTimer)
         schedulerTimer = startGroupScheduler(sock)
+        menuProbeStop?.()
+        menuProbeStop = startSubBotMenuProbe(subBotManager, sock)
         void syncMainGroups(true)
 
         console.log(
@@ -430,6 +412,8 @@ async function startBot() {
           clearInterval(schedulerTimer)
           schedulerTimer = null
         }
+        menuProbeStop?.()
+        menuProbeStop = null
 
         const error = lastDisconnect?.error as any
         const reason = Number(
