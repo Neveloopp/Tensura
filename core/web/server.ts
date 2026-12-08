@@ -376,6 +376,8 @@ async function serveFile(res: http.ServerResponse, file: string, cache = false) 
   }
 }
 
+let activeWebServer: SubBotWebServer | null = null
+
 export class SubBotWebServer {
   private options: WebOptions
   private server: http.Server | null = null
@@ -443,6 +445,7 @@ export class SubBotWebServer {
     void this.scheduledPurge()
     const address = this.server.address()
     const port = typeof address === 'object' && address ? address.port : this.options.port
+    activeWebServer = this
     console.log(
       `[web] Panel de sub bots disponible en http://${this.options.host}:${port}`
     )
@@ -450,6 +453,7 @@ export class SubBotWebServer {
   }
 
   async stop(): Promise<void> {
+    if (activeWebServer === this) activeWebServer = null
     if (this.cleanupTimer) clearInterval(this.cleanupTimer)
     if (this.purgeTimer) clearInterval(this.purgeTimer)
     this.cleanupTimer = null
@@ -556,15 +560,21 @@ export class SubBotWebServer {
     }
   }
 
-  private removeAccountSessions(accountId: string): void {
+  removeAccountSessionsFor(accountIds: Iterable<string>): void {
+    const ids = new Set(accountIds)
+    if (!ids.size) return
     let changed = false
     for (const [tokenHash, session] of this.sessions) {
-      if (session.accountId === accountId) {
+      if (ids.has(session.accountId)) {
         this.sessions.delete(tokenHash)
         changed = true
       }
     }
     if (changed) void this.saveSessions().catch(() => undefined)
+  }
+
+  private removeAccountSessions(accountId: string): void {
+    this.removeAccountSessionsFor([accountId])
   }
 
   private session(req: http.IncomingMessage): Session | null {
@@ -1123,6 +1133,10 @@ export class SubBotWebServer {
 
     return json(res, 404, { ok: false, error: 'Ruta no encontrada.' })
   }
+}
+
+export function removeWebAccountSessions(accountIds: Iterable<string>): void {
+  activeWebServer?.removeAccountSessionsFor(accountIds)
 }
 
 export async function startSubBotWebServer(options: WebOptions) {

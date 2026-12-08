@@ -8,6 +8,7 @@ import {
 } from '../../core/web/preRegistration.ts'
 import { webAccountStore } from '../../core/web/accounts.ts'
 import { subBotStore } from '../../core/subbots/store.ts'
+import { removeWebAccountSessions } from '../../core/web/server.ts'
 
 async function summary(dryRun: boolean) {
   const controller = await getMultiServerController().catch(() => null)
@@ -18,6 +19,7 @@ async function summary(dryRun: boolean) {
       if (controller) await controller.removeBot(botId)
     },
   })
+  if (!dryRun) removeWebAccountSessions(result.accounts.map(account => account.id))
   const accounts = await webAccountStore.list()
   const bots = await subBotStore.list()
   const registered = accounts.filter(isRaylaisRegistered).length
