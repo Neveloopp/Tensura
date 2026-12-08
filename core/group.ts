@@ -92,7 +92,17 @@ function groupActionFailure(result: any) {
   return String(failed?.status ?? '')
 }
 
-function groupActionError(status: string) {
+function groupActionError(status: string, action = '') {
+  if (action === 'add') {
+    if (status === '403') {
+      return 'WhatsApp rechazó la solicitud: el número no permite ser añadido o el grupo tiene restricciones.'
+    }
+    if (status === '404') return 'Ese número no está registrado en WhatsApp.'
+    if (status === '409') return 'Ese número ya está en el grupo.'
+    if (status === '400') return 'WhatsApp rechazó la solicitud. Verifica el número y los permisos del grupo.'
+    return status ? `WhatsApp respondió con error ${status}.` : 'WhatsApp no confirmó la acción.'
+  }
+
   if (status === '403') return 'WhatsApp rechazó la acción: necesito ser administrador del grupo.'
   if (status === '404' || status === '409') return 'Ese miembro ya no está en el grupo.'
   if (status === '400') return 'WhatsApp rechazó la acción. Verifica el número o los permisos del grupo.'
@@ -132,7 +142,7 @@ export async function updateGroupParticipant(sock: any, groupJid: string, target
     }
   }
 
-  return { ok: false, error: groupActionError(lastStatus || lastError), status: lastStatus }
+  return { ok: false, error: groupActionError(lastStatus || lastError, action), status: lastStatus }
 }
 
 export async function removeGroupParticipant(sock: any, groupJid: string, target: any) {
