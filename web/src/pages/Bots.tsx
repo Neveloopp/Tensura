@@ -3,14 +3,12 @@ import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api'
 import Icon from '../lib/icons'
 import { useOverview } from '../lib/useOverview'
-import PairModal from '../components/PairModal'
 import { Badge, Btn, Empty, Input, Modal, Notice, PageHeader, Panel, Skel, StatusBadge } from '../components/ui'
 
 export default function Bots() {
   const navigate = useNavigate()
   const { data, loading, error, refresh } = useOverview(9000)
   const [query, setQuery] = useState('')
-  const [pairOpen, setPairOpen] = useState(false)
   const [busy, setBusy] = useState('')
   const [remove, setRemove] = useState<any>(null)
 
@@ -53,7 +51,7 @@ export default function Bots() {
         kicker="Cuentas"
         title="Sub bots"
         subtitle="Vincula, inicia, detén o elimina las cuentas de WhatsApp que administra Tensura."
-        actions={<Btn variant="primary" onClick={() => setPairOpen(true)}><Icon name="plus" size={16} /> Vincular sub bot</Btn>}
+        actions={<Btn variant="primary" onClick={() => navigate('/bots/pair')}><Icon name="plus" size={16} /> Vincular sub bot</Btn>}
       />
 
       {error ? <div className="mb-4"><Notice tone="danger">{error}</Notice></div> : null}
@@ -101,12 +99,11 @@ export default function Bots() {
           </div>
         ) : (
           <Empty text={query ? 'No encontré sub bots con esa búsqueda.' : 'Todavía no tienes sub bots vinculados.'}>
-            {!query ? <Btn variant="primary" size="sm" className="mt-3" onClick={() => setPairOpen(true)}><Icon name="plus" size={14} /> Vincular el primero</Btn> : null}
+            {!query ? <Btn variant="primary" size="sm" className="mt-3" onClick={() => navigate('/bots/pair')}><Icon name="plus" size={14} /> Vincular el primero</Btn> : null}
           </Empty>
         )}
       </Panel>
 
-      <PairModal open={pairOpen} onClose={() => setPairOpen(false)} onDone={() => void refresh(true)} />
       <Modal open={Boolean(remove)} onClose={() => setRemove(null)} title="Eliminar sub bot" width={460}>
         <p className="text-sm text-mute">
           Se eliminará <strong className="text-ink">{remove?.name || remove?.botId}</strong> del panel y se borrará su sesión local. Esta acción no cierra la sesión en WhatsApp, pero Tensura dejará de controlarla.

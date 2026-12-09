@@ -75,9 +75,9 @@ export default function BotSettingsPage({ mainOnly = false }: { mainOnly?: boole
       const result = await api.saveBotSettings(botId, patch)
       setForm(result.settings)
       setSaved(
-        isMain
-          ? 'Cambios guardados. El bot los aplicará en el próximo mensaje.'
-          : 'Cambios guardados. El sub bot los aplicará en el próximo mensaje; si está en un servidor remoto puede reiniciarse unos segundos.'
+        result.remoteApplied === false
+          ? 'Cambios guardados en el panel, pero el nodo remoto no confirmó la actualización. Revisa que el agente del nodo esté actualizado.'
+          : 'Cambios guardados. El bot los aplicará en el próximo mensaje, sin reiniciar.'
       )
     } catch (err: any) {
       setError(String(err?.message || err))

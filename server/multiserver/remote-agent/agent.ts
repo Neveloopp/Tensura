@@ -800,16 +800,7 @@ export class MultiServerAgent {
         }
         const id = normalizeBotId(settingsMatch[1])
         await this.writeBotSettings(id, settings as Record<string, unknown>)
-        const managed = this.bots.get(id)
-        if (managed) {
-          void this.restartBot(id).catch(error => {
-            this.writeLog('warn', 'bot-settings-restart', {
-              botId: id,
-              message: toErrorMessage(error),
-            })
-          })
-        }
-        return json(res, 200, { ok: true, restarting: Boolean(managed), state: await this.state() })
+        return json(res, 200, { ok: true, restarting: false, state: await this.state() })
       }
 
       const botAction = url.pathname.match(/^\/bots\/([a-zA-Z0-9_-]+)\/(stop|restart)$/)

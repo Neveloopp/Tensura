@@ -20,6 +20,8 @@ const FILES = {
 
 const cache: Record<string, Dict> = {}
 const pending = new Set<keyof typeof FILES>()
+const signatures: Partial<Record<keyof typeof FILES, string>> = {}
+const LIVE_TABLES = new Set<keyof typeof FILES>(['settings'])
 let persistTimer: NodeJS.Timeout | null = null
 const PERSIST_DELAY = Math.max(50, Number(process.env.DB_PERSIST_MS || 250))
 const ACTIVITY_LIMIT = (() => {
@@ -44,14 +46,37 @@ function readFile(file: string): Dict {
   }
 }
 
-function saveFile(file: string, data: Dict) {
+function fileSignature(file: string) {
+  try {
+    const stat = fs.statSync(file)
+    return `${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return ''
+  }
+}
+
+function saveFile(name: keyof typeof FILES, file: string, data: Dict) {
   ensureDir()
-  const tmp = `${file}.tmp`
+  const tmp = `${file}.${process.pid}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
   fs.renameSync(tmp, file)
+  signatures[name] = fileSignature(file)
 }
 
 function table(name: keyof typeof FILES): Dict {
+  if (LIVE_TABLES.has(name)) {
+    const current = fileSignature(FILES[name])
+    if (cache[name] && signatures[name] !== undefined && current !== signatures[name]) {
+      if (pending.has(name)) flushDB()
+      cache[name] = readFile(FILES[name])
+      signatures[name] = fileSignature(FILES[name])
+    }
+    if (!cache[name]) {
+      cache[name] = readFile(FILES[name])
+      signatures[name] = fileSignature(FILES[name])
+    }
+    return cache[name]
+  }
   if (!cache[name]) cache[name] = readFile(FILES[name])
   return cache[name]
 }
@@ -62,7 +87,7 @@ export function flushDB() {
     persistTimer = null
   }
   if (!pending.size) return
-  for (const name of pending) saveFile(FILES[name], table(name))
+  for (const name of pending) saveFile(name, FILES[name], cache[name] || {})
   pending.clear()
 }
 
@@ -414,6 +439,7 @@ export function deletedb() {
   }
   pending.clear()
   for (const key of Object.keys(cache)) delete cache[key]
+  for (const key of Object.keys(signatures) as (keyof typeof FILES)[]) delete signatures[key]
   for (const file of Object.values(FILES)) {
     try {
       fs.rmSync(file, { force: true })
@@ -425,7 +451,7 @@ export function initDB() {
   ensureDir()
   for (const name of Object.keys(FILES) as (keyof typeof FILES)[]) table(name)
   for (const name of Object.keys(FILES) as (keyof typeof FILES)[]) {
-    if (!fs.existsSync(FILES[name])) saveFile(FILES[name], table(name))
+    if (!fs.existsSync(FILES[name])) saveFile(name, FILES[name], table(name))
   }
 
   global.db = {

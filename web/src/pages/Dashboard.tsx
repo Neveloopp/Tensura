@@ -4,7 +4,6 @@ import { api } from '../lib/api'
 import { isOwner, useAuth } from '../lib/auth'
 import Icon from '../lib/icons'
 import { useOverview } from '../lib/useOverview'
-import PairModal from '../components/PairModal'
 import { Badge, Btn, Empty, Notice, PageHeader, Panel, Skel, Stat, StatusBadge } from '../components/ui'
 
 export default function Dashboard() {
@@ -12,7 +11,6 @@ export default function Dashboard() {
   const owner = isOwner(session)
   const navigate = useNavigate()
   const { data, loading, error, refresh } = useOverview(9000)
-  const [pairOpen, setPairOpen] = useState(false)
   const [busy, setBusy] = useState<string>('')
 
   const act = async (botId: string, action: 'start' | 'stop') => {
@@ -39,7 +37,7 @@ export default function Dashboard() {
         subtitle="Revisa el estado de tu bot principal, tus sub bots y las tareas pendientes."
         actions={
           <>
-            <Btn onClick={() => setPairOpen(true)}><Icon name="plus" size={16} /> Vincular sub bot</Btn>
+            <Btn onClick={() => navigate('/bots/pair')}><Icon name="plus" size={16} /> Vincular sub bot</Btn>
             <Btn variant="primary" onClick={() => navigate(owner ? '/main' : '/bots')}><Icon name={owner ? 'robot' : 'settings'} size={16} /> {owner ? 'Bot principal' : 'Mis bots'}</Btn>
           </>
         }
@@ -98,7 +96,7 @@ export default function Dashboard() {
         <Panel className="p-5">
           <p className="kicker mb-3">Acciones rápidas</p>
           <div className="space-y-2">
-            <button className="group-row" onClick={() => setPairOpen(true)}>
+            <button className="group-row" onClick={() => navigate('/bots/pair')}>
               <span className="w-8 h-8 rounded-lg grid place-items-center" style={{ background: 'var(--accent-soft)' }}><Icon name="plus" size={15} /></span>
               <span className="flex-1"><span className="text-sm font-medium block">Vincular sub bot</span><span className="text-[11px] text-mute">QR o código</span></span>
               <Icon name="chevronRight" size={15} className="text-mute" />
@@ -162,12 +160,11 @@ export default function Dashboard() {
           </div>
         ) : (
           <Empty text="Todavía no has vinculado ningún sub bot.">
-            <Btn variant="primary" size="sm" className="mt-3" onClick={() => setPairOpen(true)}><Icon name="plus" size={14} /> Vincular ahora</Btn>
+            <Btn variant="primary" size="sm" className="mt-3" onClick={() => navigate('/bots/pair')}><Icon name="plus" size={14} /> Vincular ahora</Btn>
           </Empty>
         )}
       </Panel>
 
-      <PairModal open={pairOpen} onClose={() => setPairOpen(false)} onDone={() => void refresh(true)} />
     </div>
   )
 }

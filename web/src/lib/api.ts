@@ -145,7 +145,7 @@ export const api = {
       `/api/bots/${encodeURIComponent(botId)}/settings`
     ).then(r => r.data),
   saveBotSettings: (botId: string, patch: Record<string, any>) =>
-    request<{ ok: true; data: { botId: string; main: boolean; settings: BotSettings } }>(
+    request<{ ok: true; data: { botId: string; main: boolean; settings: BotSettings; remoteApplied?: boolean | null } }>(
       `/api/bots/${encodeURIComponent(botId)}/settings`,
       { method: 'PATCH', body: JSON.stringify(patch) }
     ).then(r => r.data),

@@ -1187,14 +1187,16 @@ export class SubBotWebServer {
         }
         for (const [key, value] of Object.entries(patch)) updateSettings(botId, key, value)
         const settings = getSettings(botId)
+        let remoteApplied: boolean | null = null
         if (!isMain) {
+          remoteApplied = false
           try {
-            await this.options.applyBotSettings?.(botId, settings)
+            remoteApplied = Boolean(await this.options.applyBotSettings?.(botId, settings))
           } catch (error: any) {
             console.log(`[web] no se pudieron aplicar los ajustes a ${botId}: ${error?.message || error}`)
           }
         }
-        return json(res, 200, { ok: true, data: { botId, main: isMain, settings } })
+        return json(res, 200, { ok: true, data: { botId, main: isMain, settings, remoteApplied } })
       }
       return json(res, 405, { ok: false, error: 'Método no permitido.' })
     }

@@ -254,6 +254,11 @@ export default {
 
     const style = String(settings.menuStyle || 'clasico')
     const custom = buildCustom(settings, m.pushName, activePrefix, style)
+    if (custom && custom.length > 1024) {
+      const sent = await sendMenuMedia(m, settings, '', '')
+      await m.reply(custom)
+      return sent
+    }
     const text = custom || buildMenu(settings, m.pushName, activePrefix, style)
     const compactText = custom && custom.length <= 1024
       ? custom

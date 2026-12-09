@@ -14,7 +14,6 @@ import {
   recordActivity,
   updateChat,
   updateUser,
-  updateSettings,
 } from './core/system/database.ts'
 import {
   botIdentityJids,
@@ -215,7 +214,6 @@ export default async function handler(sock: any, m: any) {
     updateChat(m.chat, 'stats', chat.stats)
 
     botSettings.commandsejecut = Number(botSettings.commandsejecut || 0) + 1
-    updateSettings(botId, 'commandsejecut', botSettings.commandsejecut)
 
     void Promise.resolve(sock.readMessages?.([m.key])).catch(() => null)
     void Promise.resolve(sock.sendPresenceUpdate?.('composing', m.chat)).catch(() => null)
