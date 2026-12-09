@@ -28,6 +28,7 @@ import seeCommands from './core/system/commandLoader.ts'
 import { flushDB, getSettings, initDB, updateSettings } from './core/system/database.ts'
 import { smsg } from './core/message.ts'
 import { rememberAudioSticker } from './core/messageCache.ts'
+import { rememberViewOnce } from './core/viewOnce.ts'
 import { claimIncoming, shouldProcessIncoming } from './core/incoming.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
@@ -505,6 +506,7 @@ async function startBot() {
           appendCandidates += 1
         }
         rememberAudioSticker(raw)
+        rememberViewOnce(raw)
         if (!shouldProcessIncoming(sock, raw)) continue
         if (!claimIncoming(raw)) continue
         void (async () => {

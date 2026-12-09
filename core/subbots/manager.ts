@@ -15,6 +15,7 @@ import groupEvents from '../../cmds/events.ts'
 import { patchAudioStickerProtocol } from '../audioSticker.ts'
 import { smsg } from '../message.ts'
 import { rememberAudioSticker } from '../messageCache.ts'
+import { rememberViewOnce } from '../viewOnce.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
 import { resolveBaileysVersion } from '../baileys.ts'
@@ -570,6 +571,7 @@ export class SubBotManager {
       logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
       for (const raw of messages || []) {
         rememberAudioSticker(raw)
+        rememberViewOnce(raw)
         if (!shouldProcessIncoming(sock, raw)) continue
         void (async () => {
           try {

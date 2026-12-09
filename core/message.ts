@@ -5,6 +5,7 @@
  */
 import { downloadMediaMessage } from '@whiskeysockets/baileys'
 import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
+import { getViewOnce } from './viewOnce.ts'
 import {
   getContextInfo,
   getMessageText,
@@ -127,6 +128,7 @@ export async function smsg(sock: any, raw: any) {
       participant: normalizeJid(ctx.participant || ''),
     }
     const quotedSender = normalizeJid(ctx.participant || '')
+    const cachedViewOnce = getViewOnce(quotedKey.id)
 
     m.quoted = {
       key: quotedKey,
@@ -148,9 +150,10 @@ export async function smsg(sock: any, raw: any) {
       isAudio: quotedType === 'audioMessage',
       isSticker: quotedType === 'stickerMessage',
       isDocument: quotedType === 'documentMessage',
+      raw: cachedViewOnce || null,
       download: async () =>
         safeDownload(
-          {
+          cachedViewOnce || {
             key: quotedKey,
             message: quotedMessage,
           },
