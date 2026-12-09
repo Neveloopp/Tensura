@@ -328,6 +328,19 @@ export class MultiServerAgent {
     await fs.promises.chmod(file, 0o600).catch(() => undefined)
   }
 
+  private async writeBotSettings(botId: string, settings: Record<string, unknown>) {
+    const file = path.join(BOT_ROOT, 'database', 'settings.json')
+    let data: Record<string, any> = {}
+    try {
+      const parsed = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
+    } catch {}
+    const id = normalizeBotId(botId)
+    data[id] = { ...(data[id] || {}), ...settings, id }
+    delete data[`${id}@s.whatsapp.net`]
+    await this.writeJsonAtomic(file, data)
+  }
+
   private async writeRecord(record: AgentSubBotRecord) {
     await this.writeJsonAtomic(this.botDataFile(record.botId), {
       version: 1,
@@ -776,6 +789,27 @@ export class MultiServerAgent {
           }
         })
         return json(res, 200, { ok: true, state: await this.state() })
+      }
+
+      const settingsMatch = url.pathname.match(/^\/bots\/([a-zA-Z0-9_-]+)\/settings$/)
+      if (settingsMatch && method === 'POST') {
+        const body = await readJson(req, 512 * 1024)
+        const settings = body?.settings
+        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+          throw new HttpError(400, 'Ajustes inválidos.')
+        }
+        const id = normalizeBotId(settingsMatch[1])
+        await this.writeBotSettings(id, settings as Record<string, unknown>)
+        const managed = this.bots.get(id)
+        if (managed) {
+          void this.restartBot(id).catch(error => {
+            this.writeLog('warn', 'bot-settings-restart', {
+              botId: id,
+              message: toErrorMessage(error),
+            })
+          })
+        }
+        return json(res, 200, { ok: true, restarting: Boolean(managed), state: await this.state() })
       }
 
       const botAction = url.pathname.match(/^\/bots\/([a-zA-Z0-9_-]+)\/(stop|restart)$/)

@@ -66,6 +66,7 @@ export default function BotSettingsPage({ mainOnly = false }: { mainOnly?: boole
         menuGif: form.menuGif,
         menuType: form.menuType,
         menuStyle: form.menuStyle,
+        menuCustom: form.menuCustom || '',
         prefijo: prefixText.split(',').map(item => item.trim()).filter(Boolean),
         antiprivado: Boolean(form.antiprivado),
         idcanal: form.idcanal,
@@ -73,7 +74,11 @@ export default function BotSettingsPage({ mainOnly = false }: { mainOnly?: boole
       }
       const result = await api.saveBotSettings(botId, patch)
       setForm(result.settings)
-      setSaved('Cambios guardados. El bot los aplicará en el próximo mensaje.')
+      setSaved(
+        isMain
+          ? 'Cambios guardados. El bot los aplicará en el próximo mensaje.'
+          : 'Cambios guardados. El sub bot los aplicará en el próximo mensaje; si está en un servidor remoto puede reiniciarse unos segundos.'
+      )
     } catch (err: any) {
       setError(String(err?.message || err))
     } finally {
@@ -165,6 +170,29 @@ export default function BotSettingsPage({ mainOnly = false }: { mainOnly?: boole
                   </Select>
                 </Field>
               </div>
+              <Field
+                label="Menú personalizado completo (opcional)"
+                hint="Si lo llenas, reemplaza el menú generado. Placeholders: {nombre}, {nombre2}, {prefijo}, {usuario}, {comandos}, {uptime}, {owner}, {link} y {categorias}. Usa {categorias} para insertar automáticamente la lista completa de comandos."
+              >
+                <Textarea
+                  value={form.menuCustom || ''}
+                  onChange={(e: any) => update('menuCustom', e.target.value)}
+                  rows={11}
+                  spellCheck={false}
+                  placeholder="Escribe aquí el menú completo o carga la plantilla."
+                  className="font-mono text-xs leading-relaxed"
+                />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Btn type="button" size="sm" variant="ghost" onClick={() => update('menuCustom', MENU_TEMPLATE)}>
+                  <Icon name="file" size={14} /> Cargar plantilla completa
+                </Btn>
+                {form.menuCustom ? (
+                  <Btn type="button" size="sm" variant="ghost" onClick={() => update('menuCustom', '')}>
+                    <Icon name="x" size={14} /> Quitar personalización
+                  </Btn>
+                ) : null}
+              </div>
               <Field label="Banner alternativo" hint="Imagen que se envía si el video/imagen del menú falla.">
                 <Input value={form.banner} onChange={(e: any) => update('banner', e.target.value)} placeholder="https://…/banner.jpg" />
               </Field>
@@ -222,15 +250,81 @@ export default function BotSettingsPage({ mainOnly = false }: { mainOnly?: boole
   )
 }
 
-function menuPreview(form: Settings, prefix: string) {
-  const name = (form.namebot || 'Tensura').toUpperCase()
+const MENU_TEMPLATE = `╭─〔 {nombre} 〕
+│ ฅ^•ﻌ•^ฅ Hola, {usuario}
+│
+│ ➛ Prefijo: {prefijo}
+│ ➛ Comandos: {comandos}
+│ ➛ Uptime: {uptime}
+│ ➛ Owner: {owner}
+╰────────────
+
+{categorias}
+
+> {nombre2} · v1.0
+> {link}`
+
+function categoryPreview(form: Settings, prefix: string) {
   if (form.menuStyle === 'minimal') {
-    return `✦ ${form.namebot || 'Tensura'}\nUsuario · 24 comandos · prefijo ${prefix}\n\n— INFORMACIÓN\n  ${prefix}menu\n  ${prefix}ping\n  ${prefix}infobot\n\n— GRUPOS\n  ${prefix}antilink\n  ${prefix}welcome\n\n> ${form.namebot2 || form.namebot || 'Tensura'} · v1.0`
+    return `— INFORMACIÓN
+  ${prefix}menu
+  ${prefix}ping
+  ${prefix}infobot
+
+— GRUPOS
+  ${prefix}antilink
+  ${prefix}welcome`
   }
   if (form.menuStyle === 'tarjetas') {
-    return `┏━━━━━━━━━━━━━━━━━━┓\n┃ ${name.slice(0, 18).padEnd(18)} ┃\n┗━━━━━━━━━━━━━━━━━━┛\nHola Usuario · 24 comandos\nPrefijo: ${prefix} · Uptime: 2h 14m\n\nℹ️ INFORMACIÓN\n  ▸ ${prefix}menu\n  ▸ ${prefix}ping\n\n👥 GRUPOS\n  ▸ ${prefix}antilink\n  ▸ ${prefix}welcome\n\n> ${form.namebot2 || name} · v1.0`
+    return `ℹ️ INFORMACIÓN
+  ▸ ${prefix}menu
+  ▸ ${prefix}ping
+
+👥 GRUPOS
+  ▸ ${prefix}antilink
+  ▸ ${prefix}welcome`
   }
-  return `╭─〔 ${name} 〕\n│ ฅ^•ﻌ•^ฅ Hola, Usuario\n│\n│ ➛ Prefijo: ${prefix}\n│ ➛ Comandos: 24\n│ ➛ Uptime: 2h 14m\n│ ➛ Owner: ${form.owner || '—'}\n╰────────────\n\n╭─〔 ℹ️ INFORMACIÓN 〕\n│ ✦ ${prefix}menu\n│ ✦ ${prefix}ping\n│ ✦ ${prefix}infobot\n╰────────────\n\n╭─〔 👥 GRUPOS 〕\n│ ✦ ${prefix}antilink\n│ ✦ ${prefix}welcome\n│ ✦ ${prefix}warn\n╰────────────\n\n> ${form.namebot2 || name} · v1.0\n> ${form.link || 'https://…'}`
+  return `╭─〔 ℹ️ INFORMACIÓN 〕
+│ ✦ ${prefix}menu
+│ ✦ ${prefix}ping
+│ ✦ ${prefix}infobot
+╰────────────
+
+╭─〔 👥 GRUPOS 〕
+│ ✦ ${prefix}antilink
+│ ✦ ${prefix}welcome
+│ ✦ ${prefix}warn
+╰────────────`
+}
+
+function menuPreview(form: Settings, prefix: string) {
+  const name = (form.namebot || 'Tensura').toUpperCase()
+  const categories = categoryPreview(form, prefix)
+  const template = String(form.menuCustom || '').trim()
+  if (template) {
+    const values: Record<string, string> = {
+      nombre: form.namebot || 'Tensura',
+      nombre2: form.namebot2 || form.namebot || 'Tensura',
+      prefijo: prefix,
+      usuario: 'Usuario',
+      comandos: '24',
+      uptime: '2h 14m',
+      owner: form.owner || '—',
+      link: form.link || '',
+      categorias: categories,
+    }
+    values.menu = categories
+    let text = template
+    for (const [key, value] of Object.entries(values)) text = text.split(`{${key}}`).join(value)
+    return text
+  }
+  if (form.menuStyle === 'minimal') {
+    return `✦ ${form.namebot || 'Tensura'}\nUsuario · 24 comandos · prefijo ${prefix}\n\n${categories}\n\n> ${form.namebot2 || form.namebot || 'Tensura'} · v1.0`
+  }
+  if (form.menuStyle === 'tarjetas') {
+    return `┏━━━━━━━━━━━━━━━━━━┓\n┃ ${name.slice(0, 18).padEnd(18)} ┃\n┗━━━━━━━━━━━━━━━━━━┛\nHola Usuario · 24 comandos\nPrefijo: ${prefix} · Uptime: 2h 14m\n\n${categories}\n\n> ${form.namebot2 || name} · v1.0`
+  }
+  return `╭─〔 ${name} 〕\n│ ฅ^•ﻌ•^ฅ Hola, Usuario\n│\n│ ➛ Prefijo: ${prefix}\n│ ➛ Comandos: 24\n│ ➛ Uptime: 2h 14m\n│ ➛ Owner: ${form.owner || '—'}\n╰────────────\n\n${categories}\n\n> ${form.namebot2 || name} · v1.0\n> ${form.link || 'https://…'}`
 }
 
 function MenuMedia({ url, type }: { url: string; type: string }) {

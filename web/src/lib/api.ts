@@ -50,6 +50,7 @@ export type BotSettings = {
   menuGif: string
   menuType: 'auto' | 'video' | 'image'
   menuStyle: 'clasico' | 'minimal' | 'tarjetas'
+  menuCustom: string
   idcanal: string
   namecanal: string
   prefijo: string[] | string

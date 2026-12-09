@@ -711,6 +711,16 @@ installConsoleFilter()
         stopRemoteBot: async botId => {
           if (controller) await controller.stopBot(botId)
         },
+        applyBotSettings: async (botId, settings) => {
+          if (!controller) return
+          try {
+            await controller.applyBotSettings(botId, settings)
+          } catch (error: any) {
+            console.log(
+              `[web] no se pudieron sincronizar los ajustes de ${botId}: ${error?.message || error}`
+            )
+          }
+        },
         applyAccountKey: async (accountId, key) => {
           if (!controller) return
           const records = (await subBotStore.list()).filter(

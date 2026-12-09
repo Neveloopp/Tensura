@@ -1793,6 +1793,23 @@ export class MultiServerController {
     return { id, results }
   }
 
+  async applyBotSettings(
+    botId: string,
+    settings: Record<string, any>
+  ): Promise<boolean> {
+    const id = normalizeBotId(botId)
+    return this.enqueueBotAssign(id, async () => {
+      const assignment = multiServerStore.getAssignment(id)
+      if (!assignment) return false
+      const runtime = this.runtimes.get(assignment.nodeId)
+      if (!runtime || runtime.status !== 'online') return false
+      await this.agentRequest(runtime.config, 'POST', `/bots/${encodeURIComponent(id)}/settings`, {
+        settings,
+      })
+      return true
+    })
+  }
+
   async applyBotEnv(
     botId: string,
     patch: Record<string, string>,

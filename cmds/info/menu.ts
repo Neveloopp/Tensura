@@ -100,6 +100,57 @@ function buildCards(settings: any, pushName: string, prefix: string) {
   return lines.join('\n').trim()
 }
 
+function categoryBlocks(prefix: string, style: string) {
+  const lines: string[] = []
+  for (const category of getCategories()) {
+    const list = getCommandsByCategory(category)
+    if (!list.length) continue
+    const info = categoryInfo(category)
+    if (style === 'minimal') {
+      lines.push(`— ${info.label}`)
+      for (const command of list) lines.push(`  ${prefix}${command.name}`)
+      lines.push('')
+      continue
+    }
+    if (style === 'tarjetas') {
+      lines.push(`${info.icon} ${info.label}`)
+      lines.push(list.map(command => `  ▸ ${prefix}${command.name}`).join('\n'))
+      lines.push('')
+      continue
+    }
+    lines.push(`╭─〔 ${info.icon} ${info.label} 〕`)
+    for (const command of list) {
+      const usage = command.usage ? ` ${command.usage}` : ''
+      lines.push(`│ ✦ ${prefix}${command.name}${usage}`)
+    }
+    lines.push('╰────────────', '')
+  }
+  return lines.join('\n').trim()
+}
+
+function buildCustom(settings: any, pushName: string, prefix: string, style: string) {
+  const template = String(settings.menuCustom || '').trim()
+  if (!template) return ''
+  const visible = commands.filter(command => !command.hidden)
+  const values: Record<string, string> = {
+    nombre: botName(settings),
+    nombre2: botName2(settings),
+    prefijo: prefix || '',
+    usuario: pushName || 'usuario',
+    comandos: String(visible.length),
+    uptime: formatMs(process.uptime() * 1000),
+    owner: String(settings.owner || botConfig.owner[0] || ''),
+    link: String(settings.link || ''),
+    categorias: categoryBlocks(prefix, style),
+  }
+  values.menu = values.categorias
+  let text = template
+  for (const [key, value] of Object.entries(values)) {
+    text = text.split(`{${key}}`).join(value)
+  }
+  return text.trim()
+}
+
 function buildMenu(settings: any, pushName: string, prefix: string, style = 'clasico') {
   if (style === 'minimal') return buildMinimal(settings, pushName, prefix)
   if (style === 'tarjetas') return buildCards(settings, pushName, prefix)
@@ -202,8 +253,11 @@ export default {
     }
 
     const style = String(settings.menuStyle || 'clasico')
-    const text = buildMenu(settings, m.pushName, activePrefix, style)
-    const compactText = buildMenu(settings, m.pushName, activePrefix, 'minimal')
+    const custom = buildCustom(settings, m.pushName, activePrefix, style)
+    const text = custom || buildMenu(settings, m.pushName, activePrefix, style)
+    const compactText = custom && custom.length <= 1024
+      ? custom
+      : buildMenu(settings, m.pushName, activePrefix, 'minimal')
     const sent = await sendMenuMedia(m, settings, text, compactText)
     if (sent) return sent
 

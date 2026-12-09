@@ -86,6 +86,7 @@ function defaultSettings(botId: string) {
     menuGif: botConfig.menuGif,
     menuType: 'auto',
     menuStyle: 'clasico',
+    menuCustom: '',
     idcanal: botConfig.channel.id,
     namecanal: botConfig.channel.name,
     prefijo: botConfig.prefixes,
@@ -198,23 +199,47 @@ function normalizeChat(chat: any, jid: string, title = '') {
 }
 
 // ── Settings del bot ─────────────────────────────────────────────
+function canonicalBotId(value: any): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  const local = raw.includes('@') ? raw.split('@')[0] : raw
+  const digits = local.split(':')[0].replace(/\D/g, '')
+  return digits || raw
+}
+
 export function getSettings(botId: string) {
   const data = table('settings')
-  const defaults = defaultSettings(botId)
-  if (!data[botId]) {
-    data[botId] = defaults
+  const id = canonicalBotId(botId)
+  const legacyKey = String(botId || '').trim()
+  if (legacyKey && legacyKey !== id && data[legacyKey]) {
+    if (!data[id]) data[id] = data[legacyKey]
+    else {
+      for (const [key, value] of Object.entries(data[legacyKey])) {
+        if (!(key in data[id])) data[id][key] = value
+      }
+    }
+    delete data[legacyKey]
     persist('settings')
-    return data[botId]
+  }
+  const defaults = defaultSettings(id)
+  if (!data[id]) {
+    data[id] = defaults
+    persist('settings')
+    return data[id]
   }
   let changed = false
+  if (data[id].id !== id) {
+    data[id].id = id
+    changed = true
+  }
   for (const [key, value] of Object.entries(defaults)) {
-    if (!(key in data[botId])) {
-      data[botId][key] = value
+    if (!(key in data[id])) {
+      data[id][key] = value
       changed = true
     }
   }
   if (changed) persist('settings')
-  return data[botId]
+  return data[id]
 }
 
 export function updateSettings(botId: string, key: string, value: any) {

@@ -134,6 +134,7 @@ type WebOptions = {
   removeRemoteBot?: (botId: string) => void | Promise<void>
   stopRemoteBot?: (botId: string) => void | Promise<void>
   applyAccountKey?: (accountId: string, key: string) => void | Promise<void>
+  applyBotSettings?: (botId: string, settings: Record<string, any>) => void | Promise<void>
   remoteView?: (botId: string) => RemoteBotView | null
 }
 
@@ -1166,6 +1167,11 @@ export class SubBotWebServer {
             ? String(body.menuStyle)
             : 'clasico'
         }
+        if ('menuCustom' in body) {
+          patch.menuCustom = String(body.menuCustom ?? '')
+            .replace(/\r\n?/g, '\n')
+            .slice(0, 6000)
+        }
         if ('antiprivado' in body) patch.antiprivado = Boolean(body.antiprivado)
         if ('prefijo' in body) {
           const source = Array.isArray(body.prefijo) ? body.prefijo : String(body.prefijo || '').split(',')
@@ -1180,7 +1186,15 @@ export class SubBotWebServer {
           return json(res, 400, { ok: false, error: 'No hay cambios para guardar.' })
         }
         for (const [key, value] of Object.entries(patch)) updateSettings(botId, key, value)
-        return json(res, 200, { ok: true, data: { botId, main: isMain, settings: getSettings(botId) } })
+        const settings = getSettings(botId)
+        if (!isMain) {
+          try {
+            await this.options.applyBotSettings?.(botId, settings)
+          } catch (error: any) {
+            console.log(`[web] no se pudieron aplicar los ajustes a ${botId}: ${error?.message || error}`)
+          }
+        }
+        return json(res, 200, { ok: true, data: { botId, main: isMain, settings } })
       }
       return json(res, 405, { ok: false, error: 'Método no permitido.' })
     }
