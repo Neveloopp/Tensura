@@ -87,7 +87,10 @@ export function flushDB() {
     persistTimer = null
   }
   if (!pending.size) return
-  for (const name of pending) saveFile(name, FILES[name], cache[name] || {})
+  for (const name of pending) {
+    if (!cache[name]) cache[name] = readFile(FILES[name])
+    saveFile(name, FILES[name], cache[name])
+  }
   pending.clear()
 }
 
