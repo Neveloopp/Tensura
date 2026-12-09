@@ -11,19 +11,27 @@ const CATEGORY_INFO: Record<string, { icon: string; label: string }> = {
   dow: { icon: '📥', label: 'DESCARGAS' },
   sticker: { icon: '🎨', label: 'STICKERS' },
   otros: { icon: '🧩', label: 'OTROS' },
+  owner: { icon: '🛡️', label: 'OWNER' },
 }
 
 function categoryInfo(category: string) {
   return CATEGORY_INFO[category] || { icon: '📦', label: category.toUpperCase() }
 }
 
-function buildMenu(settings: any, pushName: string, prefix: string, compact = false) {
+function botName(settings: any) {
+  return String(settings?.namebot || botConfig.botName)
+}
+
+function botName2(settings: any) {
+  return String(settings?.namebot2 || botConfig.botName2 || botName(settings))
+}
+
+function buildClassic(settings: any, pushName: string, prefix: string) {
   const visible = commands.filter(command => !command.hidden)
   const categories = getCategories()
   const uptime = formatMs(process.uptime() * 1000)
-
   const lines = [
-    `╭─〔 ${botConfig.botName.toUpperCase()} 〕`,
+    `╭─〔 ${botName(settings).toUpperCase()} 〕`,
     `│ ฅ^•ﻌ•^ฅ Hola, ${pushName || 'usuario'}`,
     '│',
     `│ ➛ Prefijo: ${prefix || '(sin prefijo)'}`,
@@ -33,28 +41,69 @@ function buildMenu(settings: any, pushName: string, prefix: string, compact = fa
     '╰────────────',
     '',
   ]
-
   for (const category of categories) {
     const list = getCommandsByCategory(category)
     if (!list.length) continue
     const info = categoryInfo(category)
     lines.push(`╭─〔 ${info.icon} ${info.label} 〕`)
     for (const command of list) {
-      const usage = !compact && command.usage ? ` ${command.usage}` : ''
+      const usage = command.usage ? ` ${command.usage}` : ''
       lines.push(`│ ✦ ${prefix}${command.name}${usage}`)
     }
     lines.push('╰────────────', '')
   }
-
-  if (compact) {
-    lines.push(`> Usa ${prefix}help <comando> para ver el uso.`)
-  }
   lines.push(
-    `> ${botConfig.botName} · v${botConfig.version}`,
-    botConfig.link ? `> ${botConfig.link}` : ''
+    `> ${botName2(settings)} · v${botConfig.version}`,
+    settings.link ? `> ${settings.link}` : ''
   )
-
   return lines.filter(line => line !== '').join('\n')
+}
+
+function buildMinimal(settings: any, pushName: string, prefix: string) {
+  const visible = commands.filter(command => !command.hidden)
+  const lines = [
+    `✦ ${botName(settings)}`,
+    `${pushName || 'usuario'} · ${visible.length} comandos · prefijo ${prefix || '—'}`,
+    '',
+  ]
+  for (const category of getCategories()) {
+    const list = getCommandsByCategory(category)
+    if (!list.length) continue
+    lines.push(`— ${categoryInfo(category).label}`)
+    for (const command of list) lines.push(`  ${prefix}${command.name}`)
+    lines.push('')
+  }
+  lines.push(`> ${botName2(settings)} · v${botConfig.version}`)
+  return lines.join('\n').trim()
+}
+
+function buildCards(settings: any, pushName: string, prefix: string) {
+  const visible = commands.filter(command => !command.hidden)
+  const uptime = formatMs(process.uptime() * 1000)
+  const lines = [
+    `┏━━━━━━━━━━━━━━━━━━┓`,
+    `┃ ${botName(settings).toUpperCase().slice(0, 18).padEnd(18)} ┃`,
+    `┗━━━━━━━━━━━━━━━━━━┛`,
+    `Hola ${pushName || 'usuario'} · ${visible.length} comandos`,
+    `Prefijo: ${prefix || '—'} · Uptime: ${uptime}`,
+    '',
+  ]
+  for (const category of getCategories()) {
+    const list = getCommandsByCategory(category)
+    if (!list.length) continue
+    const info = categoryInfo(category)
+    lines.push(`${info.icon} ${info.label}`)
+    lines.push(list.map(command => `  ▸ ${prefix}${command.name}`).join('\n'))
+    lines.push('')
+  }
+  lines.push(`> ${botName2(settings)} · v${botConfig.version}`)
+  return lines.join('\n').trim()
+}
+
+function buildMenu(settings: any, pushName: string, prefix: string, style = 'clasico') {
+  if (style === 'minimal') return buildMinimal(settings, pushName, prefix)
+  if (style === 'tarjetas') return buildCards(settings, pushName, prefix)
+  return buildClassic(settings, pushName, prefix)
 }
 
 function commandHelp(name: string, prefix: string) {
@@ -82,6 +131,62 @@ function commandHelp(name: string, prefix: string) {
   return lines.join('\n')
 }
 
+function mediaKind(url: string, configured: string) {
+  if (configured === 'video' || configured === 'image') return configured
+  const clean = String(url || '').split('?')[0].toLowerCase()
+  if (/\.(png|jpe?g|webp|gif)$/.test(clean)) return 'image'
+  if (/\.(mp4|webm|mov|m4v)$/.test(clean)) return 'video'
+  return 'auto'
+}
+
+async function sendMenuMedia(m: any, settings: any, text: string, compactText: string) {
+  const media = String(settings.menuGif || botConfig.menuGif || '').trim()
+  const kind = mediaKind(media, String(settings.menuType || 'auto'))
+  const captions = [...new Set([text.length > 1024 ? compactText : text, compactText])]
+
+  const sendImage = async (url: string) => {
+    for (const caption of captions) {
+      try {
+        return await m.send({ image: { url }, caption })
+      } catch {}
+    }
+    return null
+  }
+  const sendVideo = async (url: string) => {
+    for (const caption of captions) {
+      try {
+        return await m.send({
+          video: { url },
+          mimetype: 'video/mp4',
+          gifPlayback: true,
+          caption,
+        })
+      } catch {}
+    }
+    return null
+  }
+
+  if (media) {
+    if (kind === 'image') {
+      const sent = await sendImage(media)
+      if (sent) return sent
+    } else {
+      const sent = await sendVideo(media)
+      if (sent) return sent
+      if (kind === 'auto') {
+        const image = await sendImage(media)
+        if (image) return image
+      }
+    }
+  }
+
+  if (settings.banner) {
+    const sent = await sendImage(String(settings.banner))
+    if (sent) return sent
+  }
+  return null
+}
+
 export default {
   command: ['menu', 'help', 'allmenu', 'comandos'],
   category: 'info',
@@ -96,31 +201,11 @@ export default {
       return m.reply(help || `ꕤ No encontré el comando *${args[0]}*.`)
     }
 
-    const text = buildMenu(settings, m.pushName, activePrefix)
-    const compactText = buildMenu(settings, m.pushName, activePrefix, true)
-    const mediaText = text.length > 1024 ? compactText : text
-    const gif = settings.menuGif || botConfig.menuGif
-
-    if (gif) {
-      for (const caption of [...new Set([mediaText, compactText])]) {
-        try {
-          return await m.send({
-            video: { url: gif },
-            mimetype: 'video/mp4',
-            gifPlayback: true,
-            caption,
-          })
-        } catch {}
-      }
-    }
-
-    if (settings.banner) {
-      for (const caption of [...new Set([mediaText, compactText])]) {
-        try {
-          return await m.send({ image: { url: settings.banner }, caption })
-        } catch {}
-      }
-    }
+    const style = String(settings.menuStyle || 'clasico')
+    const text = buildMenu(settings, m.pushName, activePrefix, style)
+    const compactText = buildMenu(settings, m.pushName, activePrefix, 'minimal')
+    const sent = await sendMenuMedia(m, settings, text, compactText)
+    if (sent) return sent
 
     return m.reply(text)
   },

@@ -12,7 +12,7 @@ export default {
   example: ['#infobot'],
   async run({ m, settings }: any) {
     const text = [
-      `╭─〔 ${botConfig.botName.toUpperCase()} 〕`,
+      `╭─〔 ${String(settings.namebot || botConfig.botName).toUpperCase()} 〕`,
       `│ ฅ^•ﻌ•^ฅ Un bot ligero para grupos, descargas y stickers.`,
       '│',
       `│ ➛ Nombre: ${settings.namebot || botConfig.botName}`,
@@ -25,7 +25,7 @@ export default {
       `│ ➛ Stickers con audio: hasta ${botConfig.sticker.audioMaxSeconds}s`,
       `│ ➛ Descargas: hasta ${Math.round(botConfig.download.maxBytes / 1024 / 1024)} MB`,
       '╰────────────',
-      botConfig.link ? `\n> ${botConfig.link}` : '',
+      settings.link ? `\n> ${settings.link}` : '',
     ]
       .filter(Boolean)
       .join('\n')

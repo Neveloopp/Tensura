@@ -8,6 +8,7 @@ import { webAccountStore, type WebAccount, type WebAccountRole } from './account
 import { decryptSecret, encryptSecret, maskSecret } from './secrets.ts'
 import { purgeEnforced, purgeUnregistered, preRegistrationDeadline } from './preRegistration.ts'
 import { editMediaForSticker } from '../exif.ts'
+import { allChats, getActivity, getChat, getSettings, updateChat, updateSettings } from '../system/database.ts'
 import {
   approveStickerRequest,
   checkStickerGroup,
@@ -18,6 +19,8 @@ import {
 } from './stickerRequests.ts'
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web')
+const DIST_ROOT = path.join(WEB_ROOT, 'dist')
+const INDEX_FILE = path.join(DIST_ROOT, 'index.html')
 const SESSION_COOKIE = 'tensura_subbots'
 const SESSION_HOURS = 12
 const MAX_LOGIN_ATTEMPTS = 8
@@ -152,6 +155,9 @@ const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
 }
 
 function hash(value: string): Buffer {
@@ -350,9 +356,9 @@ async function serveStickerMedia(
   stream.pipe(res)
 }
 
-async function serveFile(res: http.ServerResponse, file: string, cache = false) {
+async function serveFile(res: http.ServerResponse, file: string, cache: 'none' | 'short' | 'immutable' = 'none') {
   const resolved = path.resolve(file)
-  if (!resolved.startsWith(`${WEB_ROOT}${path.sep}`) && resolved !== path.join(WEB_ROOT, 'index.html')) {
+  if (!resolved.startsWith(`${DIST_ROOT}${path.sep}`) && resolved !== INDEX_FILE) {
     return text(res, 404, 'Not found')
   }
   try {
@@ -360,14 +366,19 @@ async function serveFile(res: http.ServerResponse, file: string, cache = false) 
     const headers: Record<string, string | number> = {
       'content-type': CONTENT_TYPES[path.extname(resolved)] || 'application/octet-stream',
       'content-length': body.length,
-      'cache-control': cache ? 'public, max-age=300' : 'no-store',
+      'cache-control':
+        cache === 'immutable'
+          ? 'public, max-age=31536000, immutable'
+          : cache === 'short'
+            ? 'public, max-age=300'
+            : 'no-store',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'DENY',
     }
     if (path.extname(resolved) === '.html') {
       headers['content-security-policy'] =
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        "default-src 'self'; img-src 'self' data: https: http:; media-src 'self' https: http: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     }
     res.writeHead(200, headers)
     res.end(body)
@@ -688,7 +699,7 @@ export class SubBotWebServer {
   private async oauthStart(req: http.IncomingMessage, res: http.ServerResponse) {
     const config = oauthConfig()
     if (!config) {
-      return this.redirect(res, '/?oauth_error=El%20acceso%20con%20Raylais%20no%20est%C3%A1%20configurado.')
+      return this.redirect(res, '/panel/login?oauth_error=El%20acceso%20con%20Raylais%20no%20est%C3%A1%20configurado.')
     }
     const state = randomToken()
     const verifier = randomToken()
@@ -706,7 +717,7 @@ export class SubBotWebServer {
 
   private async oauthCallback(req: http.IncomingMessage, res: http.ServerResponse, url: URL) {
     const fail = (message: string) =>
-      this.redirect(res, `/?oauth_error=${encodeURIComponent(message)}`)
+      this.redirect(res, `/panel/login?oauth_error=${encodeURIComponent(message)}`)
     const config = oauthConfig()
     if (!config) return fail('El acceso con Raylais no está configurado.')
     const state = String(url.searchParams.get('state') || '')
@@ -806,12 +817,24 @@ export class SubBotWebServer {
       if (pathname.startsWith('/api/')) return await this.api(req, res, pathname)
       if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Método no permitido')
 
-      if (pathname === '/' || pathname === '/panel' || pathname === '/panel/') {
-        return await serveFile(res, path.join(WEB_ROOT, 'index.html'))
+      if (pathname === '/') return this.redirect(res, '/panel')
+      if (pathname === '/app.js' || pathname === '/style.css') return this.redirect(res, '/panel')
+      if (pathname === '/favicon.svg') return this.redirect(res, '/panel/favicon.svg')
+      if (pathname === '/panel' || pathname === '/panel/') return await serveFile(res, INDEX_FILE)
+      if (pathname === '/panel/favicon.svg') {
+        return await serveFile(res, path.join(DIST_ROOT, 'favicon.svg'), 'short')
       }
-      if (pathname === '/app.js') return await serveFile(res, path.join(WEB_ROOT, 'app.js'))
-      if (pathname === '/style.css') return await serveFile(res, path.join(WEB_ROOT, 'style.css'))
-      if (pathname === '/favicon.svg') return await serveFile(res, path.join(WEB_ROOT, 'favicon.svg'))
+      if (pathname.startsWith('/panel/assets/')) {
+        const relative = pathname.slice('/panel/assets/'.length)
+        const asset = path.resolve(path.join(DIST_ROOT, 'assets'), relative)
+        if (!asset.startsWith(`${path.join(DIST_ROOT, 'assets')}${path.sep}`)) {
+          return text(res, 404, 'Not found')
+        }
+        return await serveFile(res, asset, 'immutable')
+      }
+      if (pathname.startsWith('/panel/') && !path.extname(pathname)) {
+        return await serveFile(res, INDEX_FILE)
+      }
       return text(res, 404, 'Not found')
     } catch (error: any) {
       if (!res.headersSent) {
@@ -1066,6 +1089,194 @@ export class SubBotWebServer {
         for (const account of result.accounts) this.removeAccountSessions(account.id)
       }
       return json(res, 200, { ok: true, result })
+    }
+
+    const botSettingsMatch = pathname.match(/^\/api\/bots\/(\d+)\/settings$/)
+    if (botSettingsMatch) {
+      if (!this.requireSession(req, res, method !== 'GET')) return
+      const botId = botSettingsMatch[1]
+      const snapshot = await this.options.manager.snapshot(scope)
+      const isMain = snapshot.main.botId === botId
+      const bot = snapshot.bots.find(item => item.botId === botId)
+      if (isMain ? session.role !== 'owner' : !bot) {
+        return json(res, 404, { ok: false, error: 'Bot no encontrado.' })
+      }
+      if (method === 'GET') {
+        return json(res, 200, {
+          ok: true,
+          data: {
+            botId,
+            main: isMain,
+            name: isMain ? snapshot.main.name : bot?.name || botId,
+            phone: isMain ? botId : bot?.phone || botId,
+            settings: getSettings(botId),
+          },
+        })
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = await readJson(req, 32 * 1024)
+        const patch: Record<string, any> = {}
+
+        const textValue = (value: any, max: number) =>
+          String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+        const httpUrl = (value: any, max = 1200) => {
+          const text = String(value ?? '').trim()
+          if (!text) return ''
+          try {
+            const parsed = new URL(text)
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+            return text.slice(0, max)
+          } catch {
+            return null
+          }
+        }
+
+        if ('namebot' in body) {
+          const value = textValue(body.namebot, 60)
+          if (!value) return json(res, 400, { ok: false, error: 'El nombre no puede estar vacío.' })
+          patch.namebot = value
+        }
+        if ('namebot2' in body) patch.namebot2 = textValue(body.namebot2, 60)
+        if ('owner' in body) {
+          const value = String(body.owner ?? '').replace(/[^\d]/g, '').slice(0, 20)
+          patch.owner = value
+        }
+        if ('link' in body) {
+          const value = body.link ? httpUrl(body.link, 300) : ''
+          if (value === null) return json(res, 400, { ok: false, error: 'El enlace debe usar http o https.' })
+          patch.link = value
+        }
+        if ('banner' in body) {
+          const value = body.banner ? httpUrl(body.banner) : ''
+          if (value === null) return json(res, 400, { ok: false, error: 'El banner debe ser una URL http o https.' })
+          patch.banner = value
+        }
+        if ('menuGif' in body) {
+          const value = body.menuGif ? httpUrl(body.menuGif) : ''
+          if (value === null) return json(res, 400, { ok: false, error: 'El video/imagen del menú debe ser una URL http o https.' })
+          patch.menuGif = value
+        }
+        if ('menuType' in body) {
+          patch.menuType = ['auto', 'video', 'image'].includes(String(body.menuType))
+            ? String(body.menuType)
+            : 'auto'
+        }
+        if ('menuStyle' in body) {
+          patch.menuStyle = ['clasico', 'minimal', 'tarjetas'].includes(String(body.menuStyle))
+            ? String(body.menuStyle)
+            : 'clasico'
+        }
+        if ('antiprivado' in body) patch.antiprivado = Boolean(body.antiprivado)
+        if ('prefijo' in body) {
+          const source = Array.isArray(body.prefijo) ? body.prefijo : String(body.prefijo || '').split(',')
+          const values = [...new Set(source.map((item: any) => String(item).trim()).filter(Boolean))]
+          if (!values.length) return json(res, 400, { ok: false, error: 'Agrega al menos un prefijo.' })
+          patch.prefijo = values.slice(0, 5).map((item: string) => item.slice(0, 5))
+        }
+        if ('idcanal' in body) patch.idcanal = textValue(body.idcanal, 120)
+        if ('namecanal' in body) patch.namecanal = textValue(body.namecanal, 120)
+
+        if (!Object.keys(patch).length) {
+          return json(res, 400, { ok: false, error: 'No hay cambios para guardar.' })
+        }
+        for (const [key, value] of Object.entries(patch)) updateSettings(botId, key, value)
+        return json(res, 200, { ok: true, data: { botId, main: isMain, settings: getSettings(botId) } })
+      }
+      return json(res, 405, { ok: false, error: 'Método no permitido.' })
+    }
+
+    if (pathname === '/api/groups' && method === 'GET') {
+      const chats = allChats()
+      let ids: string[]
+      if (session.role === 'owner') {
+        ids = Object.keys(chats).filter(id => id.endsWith('@g.us'))
+      } else {
+        const owned = await this.options.manager.snapshot(scope)
+        const set = new Set<string>()
+        for (const bot of owned.bots) {
+          const activity = getActivity(bot.botId)
+          for (const id of Object.keys(activity.chats || {})) {
+            if (id.endsWith('@g.us')) set.add(id)
+          }
+        }
+        ids = [...set]
+      }
+      const groups = ids
+        .map(id => getChat(id))
+        .sort((a, b) => String(a.title || a.id).localeCompare(String(b.title || b.id), 'es'))
+        .slice(0, 300)
+        .map(chat => ({
+          id: chat.id,
+          title: chat.title || chat.id,
+          antiLinks: Boolean(chat.moderation?.antiLinks),
+          warnLimit: Number(chat.moderation?.warnLimit || 3),
+          welcomeEnabled: Boolean(chat.welcome?.enabled),
+          welcomeMessage: String(chat.welcome?.message || ''),
+          farewellEnabled: Boolean(chat.farewell?.enabled),
+          farewellMessage: String(chat.farewell?.message || ''),
+          rules: String(chat.rules || ''),
+          schedule: {
+            enabled: Boolean(chat.schedule?.enabled),
+            closeTime: String(chat.schedule?.closeTime || '22:00'),
+            openTime: String(chat.schedule?.openTime || '08:00'),
+            timezone: String(chat.schedule?.timezone || 'America/Bogota'),
+            state: String(chat.schedule?.state || 'open'),
+          },
+        }))
+      return json(res, 200, { ok: true, data: { groups } })
+    }
+
+    if (pathname.startsWith('/api/groups/') && (method === 'PATCH' || method === 'PUT')) {
+      if (!this.requireSession(req, res, true)) return
+      if (session.role !== 'owner') {
+        return json(res, 403, { ok: false, error: 'Solo el administrador puede cambiar grupos.' })
+      }
+      const jid = pathname.slice('/api/groups/'.length)
+      if (!jid.endsWith('@g.us')) return json(res, 400, { ok: false, error: 'Grupo no válido.' })
+      const body = await readJson(req, 32 * 1024)
+      const chat = getChat(jid)
+      const clean = (value: any, max: number) => String(value ?? '').slice(0, max)
+      const time = (value: any, fallback: string) =>
+        /^\d{2}:\d{2}$/.test(String(value || '')) ? String(value) : fallback
+
+      updateChat(jid, (record: any) => {
+        if ('antiLinks' in body) {
+          record.moderation = { ...(record.moderation || {}), antiLinks: Boolean(body.antiLinks) }
+        }
+        if ('warnLimit' in body) {
+          const limit = Math.max(1, Math.min(10, Number(body.warnLimit) || 3))
+          record.moderation = { ...(record.moderation || {}), warnLimit: limit }
+        }
+        if ('welcome' in body && body.welcome && typeof body.welcome === 'object') {
+          record.welcome = {
+            ...(record.welcome || {}),
+            enabled: Boolean(body.welcome.enabled),
+            message: clean(body.welcome.message ?? record.welcome?.message ?? '', 4000),
+          }
+        }
+        if ('farewell' in body && body.farewell && typeof body.farewell === 'object') {
+          record.farewell = {
+            ...(record.farewell || {}),
+            enabled: Boolean(body.farewell.enabled),
+            message: clean(body.farewell.message ?? record.farewell?.message ?? '', 4000),
+          }
+        }
+        if ('rules' in body) record.rules = clean(body.rules, 4000)
+        if ('schedule' in body && body.schedule && typeof body.schedule === 'object') {
+          record.schedule = {
+            ...(record.schedule || {}),
+            enabled: Boolean(body.schedule.enabled),
+            closeTime: time(body.schedule.closeTime, record.schedule?.closeTime || '22:00'),
+            openTime: time(body.schedule.openTime, record.schedule?.openTime || '08:00'),
+            timezone: clean(body.schedule.timezone || record.schedule?.timezone || 'America/Bogota', 80),
+            state: ['open', 'closed'].includes(String(body.schedule.state))
+              ? String(body.schedule.state)
+              : record.schedule?.state || 'open',
+          }
+        }
+        return record
+      })
+      return json(res, 200, { ok: true, data: { id: jid } })
     }
 
     if (pathname === '/api/overview' && method === 'GET') {

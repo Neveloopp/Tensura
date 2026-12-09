@@ -83,6 +83,9 @@ function defaultSettings(botId: string) {
     owner: botConfig.owner[0] || '',
     link: botConfig.link,
     banner: botConfig.banner,
+    menuGif: botConfig.menuGif,
+    menuType: 'auto',
+    menuStyle: 'clasico',
     idcanal: botConfig.channel.id,
     namecanal: botConfig.channel.name,
     prefijo: botConfig.prefixes,
@@ -197,10 +200,20 @@ function normalizeChat(chat: any, jid: string, title = '') {
 // ── Settings del bot ─────────────────────────────────────────────
 export function getSettings(botId: string) {
   const data = table('settings')
+  const defaults = defaultSettings(botId)
   if (!data[botId]) {
-    data[botId] = defaultSettings(botId)
+    data[botId] = defaults
     persist('settings')
+    return data[botId]
   }
+  let changed = false
+  for (const [key, value] of Object.entries(defaults)) {
+    if (!(key in data[botId])) {
+      data[botId][key] = value
+      changed = true
+    }
+  }
+  if (changed) persist('settings')
   return data[botId]
 }
 

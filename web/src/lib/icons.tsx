@@ -1,0 +1,62 @@
+const ICONS: Record<string, string> = {
+  dashboard: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z',
+  bots: 'M7 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm10 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6ZM2 20c0-3 2.5-5 5-5s5 2 5 5m0-2c0-2.5 2.5-4 5-4s5 1.5 5 4',
+  robot: 'M12 3v3m-6 2h12v11H6zM9 12h.01M15 12h.01M9 16h6M3 9h3m12 0h3',
+  bot: 'M12 3v3m-6 2h12v11H6zM9 12h.01M15 12h.01M9 16h6M3 9h3m12 0h3',
+  groups: 'M7 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm10 0a3 3 0 1 1 0-6 3 3 0 0 1 0 6ZM2 20c0-3 2.5-5 5-5s5 2 5 5m0-2c0-2.5 2.5-4 5-4s5 1.5 5 4',
+  stickers: 'M4 4h16v10l-6 6H4zM14 20v-6h6M8 9h8M8 13h4',
+  account: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21c0-4 3.6-7 8-7s8 3 8 7',
+  shield: 'M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z',
+  settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm8-3 1.6-1-1.6-3-1.8.7-1.6-1-.3-1.9h-4l-.3 1.9-1.6 1L7 7.5l-2 3L6.6 12 5 13l1.6 3 1.8-.7 1.6 1 .3 1.9h4l.3-1.9 1.6-1 1.8.7 2-3L20 12Z',
+  logout: 'M9 21H5V3h4m5 4 5 5-5 5m10-5H9',
+  menu: 'M4 6h16M4 12h16M4 18h16',
+  x: 'M5 5l14 14M19 5 5 19',
+  plus: 'M12 5v14M5 12h14',
+  play: 'M7 4.5 19 12 7 19.5v-15Z',
+  stop: 'M6 6h12v12H6z',
+  trash: 'M4 7h16M9 7V4h6v3m-8 0 1 14h8l1-14',
+  edit: 'M4 20h4L19 9l-4-4L4 16v4ZM13.5 6.5 17.5 10.5',
+  key: 'M14 10a4 4 0 1 0-4 4l-6 6v3h3l1-1h2v-2h2l1.5-1.5A4 4 0 0 0 14 10Z',
+  link: 'M10 13a4 4 0 0 0 6 .5l2-2a4 4 0 0 0-5.7-5.7l-1 1M14 11a4 4 0 0 0-6-.5l-2 2a4 4 0 0 0 5.7 5.7l1-1',
+  image: 'M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6M9 10h.01',
+  palette: 'M12 3a9 9 0 0 0 0 18h1.5a2 2 0 0 0 0-4H13a2 2 0 0 1 0-4h4a4 4 0 0 0 4-4c0-3.3-4-6-9-6ZM7.5 8h.01M9.5 5.5h.01M5.5 12h.01',
+  video: 'M3 6h12v12H3zM15 10l6-3v10l-6-3',
+  sun: 'M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6l1.4 1.4m10 10 1.4 1.4m0-12.8-1.4 1.4m-10 10-1.4 1.4M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8Z',
+  moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z',
+  chevronDown: 'm6 9 6 6 6-6',
+  chevronRight: 'm9 5 7 7-7 7',
+  arrowLeft: 'M11 4 3 12l8 8m-8-8h18',
+  refresh: 'M20 12a8 8 0 1 1-2.3-5.7M20 3v4h-4',
+  check: 'M4 12.5 9.5 18 20 6.5',
+  alert: 'M12 3 2 21h20L12 3Zm0 6v5m0 3h.01',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-10v5m0-8h.01',
+  zap: 'M13 2 4 14h6l-1 8 9-12h-6l1-8Z',
+  clock: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18Zm0-14v5l3 3',
+  eye: 'M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Zm10 3a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z',
+  eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.4 10.4 0 0 1 12 5c6.5 0 10 6 10 6a17 17 0 0 1-3.1 3.7M6.1 6.1A17 17 0 0 0 2 11s3.5 6 10 6c1.3 0 2.5-.2 3.5-.6',
+  upload: 'M12 16V4m0 0 4 4m-4-4-4 4M4 20h16',
+  download: 'M12 3v12m0 0 4-4m-4 4-4-4M4 20h16',
+  file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm5-2 5 5',
+  checkCircle: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm-4-9 3 3 5-6',
+  xCircle: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm-3-6 6-6m0 6-6-6',
+  sparkles: 'm12 3 1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3Zm7 11 .9 2.1L22 17l-2.1.9L19 20l-.9-2.1L16 17l2.1-.9L19 14Z',
+  copy: 'M9 9h10v12H9zM5 15V3h10',
+  globe: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18ZM3 12h18M12 3c2.5 2.5 3.5 5.5 3.5 9s-1 6.5-3.5 9c-2.5-2.5-3.5-5.5-3.5-9S9.5 5.5 12 3Z',
+  activity: 'M3 12h4l3-8 4 16 3-8h4',
+  lock: 'M6 11V8a6 6 0 1 1 12 0v3M4 11h16v10H4z',
+  server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.01M7 17h.01',
+  plug: 'M9 3v6M15 3v6M6 9h12v3a6 6 0 0 1-12 0V9Zm6 9v3',
+  list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  home: 'M3 11 12 3l9 8v10h-6v-6H9v6H3V11Z',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+}
+
+export default function Icon({ name, size = 18, className = '' }: { name: string; size?: number; className?: string }) {
+  const d = ICONS[name] || ICONS.zap
+  return (
+    <svg className={className} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  )
+}
