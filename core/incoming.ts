@@ -46,6 +46,7 @@ export function shouldProcessIncoming(sock: any, raw: any): boolean {
     const group = isGroupJid(chat)
     if (raw.key?.fromMe && !prefix) return false
     if (prefix) return true
+    if (group && /^aprobado[.!]*$/i.test(body) && quotedText(raw.message)) return true
 
     const command = body.split(/\s+/)[0].toLowerCase()
     if (NO_PREFIX.has(command)) return true
