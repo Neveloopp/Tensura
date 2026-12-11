@@ -208,6 +208,47 @@ async function connectionOptions() {
   return { code, phone: number }
 }
 
+async function applyStoredAccountKeys(
+  controller: Awaited<ReturnType<typeof getMultiServerController>>
+) {
+  try {
+    const accounts = await webAccountStore.list()
+    const records = await subBotStore.list()
+    let applied = 0
+    for (const account of accounts) {
+      let key = ''
+      try {
+        key = account.raylaisKeyEnc ? decryptSecret(account.raylaisKeyEnc) : ''
+      } catch {}
+      if (!key) continue
+      for (const record of records) {
+        if (record.ownerAccountId !== account.id) continue
+        try {
+          const ok = await controller.applyBotEnv(record.botId, { RAYLAIS_API_KEY: key })
+          if (ok) applied++
+        } catch (error: any) {
+          console.log(
+            chalk.yellow(
+              `[multiserver] no se pudo aplicar la key Raylais a ${record.botId}: ${error?.message || error}`
+            )
+          )
+        }
+      }
+    }
+    if (applied > 0) {
+      console.log(
+        chalk.cyan(`[multiserver] key Raylais aplicada a ${applied} sub bot(s) existentes.`)
+      )
+    }
+  } catch (error: any) {
+    console.log(
+      chalk.yellow(
+        `[multiserver] no se pudieron aplicar las keys Raylais: ${error?.message || error}`
+      )
+    )
+  }
+}
+
 async function startBot() {
   if (starting) return
   starting = true
@@ -677,6 +718,7 @@ installConsoleFilter()
       )
     )
     await controller.applySharedEnv()
+    await applyStoredAccountKeys(controller)
   } catch (error: any) {
     console.log(chalk.red('[multiserver] No se pudo iniciar:'), error?.message || error)
   }

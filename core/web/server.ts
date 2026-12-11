@@ -775,7 +775,7 @@ export class SubBotWebServer {
         console.log(`[web/oauth] userinfo rechazado (${userResponse.status}): ${reason}`)
         return fail(`Raylais no devolvió tu identidad: ${reason}`)
       }
-      const account = await webAccountStore.upsertOauth(
+      let account = await webAccountStore.upsertOauth(
         {
           sub: user.sub,
           name: user.name || user.preferred_username,
@@ -785,6 +785,27 @@ export class SubBotWebServer {
         },
         { claimOwner: String(process.env.OWNER_RAYLAIS_FIRST_LOGIN || '0') === '1' }
       )
+      const incomingKey = String(user.api_key || '').trim()
+      if (/^rl_[A-Za-z0-9_-]{16,200}$/.test(incomingKey)) {
+        let currentKey = ''
+        try {
+          currentKey = account.raylaisKeyEnc ? decryptSecret(account.raylaisKeyEnc) : ''
+        } catch {}
+        if (currentKey !== incomingKey) {
+          account = await webAccountStore.setRaylaisKey(
+            account.id,
+            encryptSecret(incomingKey),
+            maskSecret(incomingKey)
+          )
+        }
+        try {
+          await this.options.applyAccountKey?.(account.id, incomingKey)
+        } catch (error: any) {
+          console.log(
+            `[web/oauth] no se pudo aplicar la key Raylais: ${error?.message || error}`
+          )
+        }
+      }
       if (account.role === 'owner') {
         console.log(`[web/oauth] Cuenta owner por Raylais: ${account.id}`)
       }
