@@ -79,6 +79,9 @@ function normalizeAssignment(input: Assignment): Assignment {
     updatedAt: String(input.updatedAt || now),
     movedAt: input.movedAt ? String(input.movedAt) : null,
     lastError: input.lastError ? String(input.lastError).slice(0, 500) : null,
+    restartAttempts: Math.max(0, Math.min(100, Math.round(Number(input.restartAttempts) || 0))),
+    nextRestartAt: input.nextRestartAt ? String(input.nextRestartAt) : null,
+    sessionMode: input.sessionMode === 'node' ? 'node' : 'main',
   }
 }
 

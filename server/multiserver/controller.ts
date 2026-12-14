@@ -42,6 +42,7 @@ import {
   type NodeView,
   type SessionBundle,
   type SessionFile,
+  type RemotePairingView,
   type WsAgentMessage,
 } from './remote-agent/protocol.ts'
 
@@ -107,6 +108,17 @@ function isPermanentBotError(value: unknown): boolean {
     text
   )
 }
+
+function isWorkerResourceError(value: unknown): boolean {
+  const text = String(value || '').toLowerCase()
+  if (!text) return false
+  return /(newosproc|failed to create new os thread|errno=11|transformerror|service was stopped|eagain|no hay memoria|sin recursos)/i.test(
+    text
+  )
+}
+
+const MAX_RESTART_ATTEMPTS = 3
+const RESTART_BACKOFF_MS = [30_000, 120_000, 600_000]
 
 function formatMb(bytes: number): string {
   const mb = Number(bytes || 0) / 1_000_000
@@ -257,6 +269,7 @@ export class MultiServerController {
   private assignmentQueues = new Map<string, Promise<unknown>>()
   private pinnedWaitLog = new Map<string, number>()
   private heldAssignments = new Set<string>()
+  private pairingNodes = new Map<string, { nodeId: string; ownerAccountId: string }>()
   private sharedEnv: Record<string, string> = {}
 
   constructor(options: Partial<ControllerOptions> = {}) {
@@ -546,11 +559,15 @@ export class MultiServerController {
         continue
       }
       if (bot.status === assignment.status && bot.lastError === assignment.lastError) continue
+      const running = bot.status === 'running'
+      if (running) this.heldAssignments.delete(assignment.botId)
       multiServerStore.saveAssignment({
         ...assignment,
         status: bot.status,
         updatedAt: new Date().toISOString(),
         lastError: bot.lastError,
+        restartAttempts: running ? 0 : assignment.restartAttempts,
+        nextRestartAt: running ? null : assignment.nextRestartAt,
       })
       const level = bot.status === 'error' ? 'error' : bot.status === 'exited' || bot.status === 'stopped' ? 'warn' : 'info'
       logEvent(level, {
@@ -867,16 +884,19 @@ export class MultiServerController {
   }
 
   private async restartOnCurrent(assignment: Assignment, runtime: NodeRuntime): Promise<boolean> {
-    const exported = await this.exportAssignmentSession(assignment)
-    if (!exported) {
-      logEvent('warn', {
-        scope: 'controller',
-        event: 'session-export-failed',
-        nodeId: runtime.config.id,
-        nodeName: runtime.config.name,
-        botId: assignment.botId,
-        message: 'No se pudo exportar la sesión antes de reiniciar en el mismo nodo.',
-      })
+    const nodeLocal = assignment.sessionMode === 'node'
+    if (!nodeLocal) {
+      const exported = await this.exportAssignmentSession(assignment)
+      if (!exported) {
+        logEvent('warn', {
+          scope: 'controller',
+          event: 'session-export-failed',
+          nodeId: runtime.config.id,
+          nodeName: runtime.config.name,
+          botId: assignment.botId,
+          message: 'No se pudo exportar la sesión antes de reiniciar en el mismo nodo.',
+        })
+      }
     }
     const record = await subBotStore.get(assignment.botId).catch(() => null)
     if (!record?.enabled) {
@@ -901,7 +921,17 @@ export class MultiServerController {
         name: assignment.name,
         env: assignment.env,
         nodeId: runtime.config.id,
+        remoteSession: nodeLocal,
+        sessionMode: nodeLocal ? 'node' : 'main',
       })
+      const restarted = multiServerStore.getAssignment(assignment.botId)
+      if (restarted) {
+        multiServerStore.saveAssignment({
+          ...restarted,
+          restartAttempts: assignment.restartAttempts || 0,
+          nextRestartAt: assignment.nextRestartAt || null,
+        })
+      }
       logEvent('info', {
         scope: 'controller',
         event: 'restart-same-node',
@@ -918,6 +948,8 @@ export class MultiServerController {
         status: 'exited',
         updatedAt: now,
         lastError: toErrorMessage(error),
+        restartAttempts: assignment.restartAttempts || 0,
+        nextRestartAt: assignment.nextRestartAt || null,
       })
       logEvent('error', {
         scope: 'controller',
@@ -935,6 +967,7 @@ export class MultiServerController {
   private async relocateUnhealthy() {
     for (const assignment of multiServerStore.assignments()) {
       if (this.pendingAssignments.has(assignment.botId)) continue
+      if (this.heldAssignments.has(assignment.botId)) continue
       const runtime = this.runtimes.get(assignment.nodeId)
       if (!runtime) {
         logEvent('error', {
@@ -959,7 +992,25 @@ export class MultiServerController {
         nodeHasCapacity(runtime.state, runtime.config) &&
         !this.coolingDown(assignment)
       ) {
-        await this.restartOnCurrent(assignment, runtime)
+        const attempts = Math.max(0, Number(assignment.restartAttempts) || 0)
+        if (attempts >= MAX_RESTART_ATTEMPTS) {
+          await this.holdBrokenAssignment(assignment)
+          continue
+        }
+        if (assignment.nextRestartAt) {
+          const next = Date.parse(assignment.nextRestartAt)
+          if (Number.isFinite(next) && next > Date.now()) continue
+        }
+        const nextRestartAt = new Date(
+          Date.now() + (RESTART_BACKOFF_MS[attempts] || RESTART_BACKOFF_MS.at(-1) || 600_000)
+        ).toISOString()
+        const queued = multiServerStore.saveAssignment({
+          ...assignment,
+          restartAttempts: attempts + 1,
+          nextRestartAt,
+          updatedAt: new Date().toISOString(),
+        })
+        await this.restartOnCurrent(queued, runtime)
         continue
       }
       if (runtime.status === 'offline' || runtime.status === 'error') {
@@ -1000,6 +1051,12 @@ export class MultiServerController {
   private async holdBrokenAssignment(assignment: Assignment): Promise<void> {
     const message = assignment.lastError || 'La sesión del sub bot requiere re-vinculación.'
     await subBotStore.markError(assignment.botId, message).catch(() => undefined)
+    multiServerStore.saveAssignment({
+      ...assignment,
+      restartAttempts: MAX_RESTART_ATTEMPTS,
+      nextRestartAt: null,
+      updatedAt: new Date().toISOString(),
+    })
     if (this.heldAssignments.has(assignment.botId)) return
     this.heldAssignments.add(assignment.botId)
     logEvent('warn', {
@@ -1007,8 +1064,9 @@ export class MultiServerController {
       event: 'held',
       nodeId: assignment.nodeId,
       botId: assignment.botId,
-      message:
-        'Se conserva la asignación y la sesión. El sub bot requiere re-vinculación para volver a responder.',
+      message: isWorkerResourceError(assignment.lastError)
+        ? 'Se conserva la asignación y la sesión; el nodo no pudo crear el worker por falta de recursos. Reinicia el nodo o el sub bot cuando haya capacidad.'
+        : 'Se conserva la asignación y la sesión. El sub bot requiere re-vinculación para volver a responder.',
     })
   }
 
@@ -1186,6 +1244,7 @@ export class MultiServerController {
   }
 
   private async exportAssignmentSession(assignment: Assignment): Promise<boolean> {
+    if (assignment.sessionMode === 'node') return false
     const runtime = this.runtimes.get(assignment.nodeId)
     if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
     try {
@@ -1283,6 +1342,159 @@ export class MultiServerController {
     return next
   }
 
+  async createPairing(input: {
+    method: 'qr' | 'code'
+    phone?: string
+    managerPhone?: string
+    ownerAccountId: string
+    nodeId?: string
+  }): Promise<{ pairing: RemotePairingView; nodeId: string }> {
+    const ownerAccountId = String(input.ownerAccountId || '').trim()
+    if (!ownerAccountId) throw new Error('Falta la cuenta que solicita la vinculación.')
+    const candidates = await this.chooseCandidates(
+      'No hay servidores disponibles para vincular el sub bot.',
+      input.nodeId,
+      true
+    )
+    const runtime = candidates[0]
+    const data = await this.agentRequest(runtime.config, 'POST', '/pair', {
+      method: input.method === 'code' ? 'code' : 'qr',
+      phone: String(input.phone || '').replace(/\D/g, ''),
+      managerPhone: String(input.managerPhone || '').replace(/\D/g, ''),
+      ownerAccountId,
+    })
+    const pairing = data?.pairing as RemotePairingView
+    if (!pairing?.sessionId) throw new Error('El nodo no devolvió una vinculación válida.')
+    this.pairingNodes.set(pairing.sessionId, { nodeId: runtime.config.id, ownerAccountId })
+    logEvent('info', {
+      scope: 'controller',
+      event: 'pair-start',
+      nodeId: runtime.config.id,
+      nodeName: runtime.config.name,
+      message: `Vinculación ${pairing.method || input.method} iniciada en el nodo.`,
+    })
+    return { pairing, nodeId: runtime.config.id }
+  }
+
+  async getPairing(
+    pairingId: string,
+    ownerAccountId?: string
+  ): Promise<{ pairing: RemotePairingView; nodeId: string } | null> {
+    const id = String(pairingId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100)
+    if (!id) return null
+    const known = this.pairingNodes.get(id)
+    if (ownerAccountId && known && known.ownerAccountId !== ownerAccountId) return null
+    const preferred = known?.nodeId
+    const runtimes = [...this.runtimes.values()]
+    runtimes.sort((left, right) => {
+      if (left.config.id === preferred) return -1
+      if (right.config.id === preferred) return 1
+      return 0
+    })
+    for (const runtime of runtimes) {
+      if (!runtime.config.enabled || runtime.status === 'offline' || runtime.status === 'error') continue
+      try {
+        const data = await this.agentRequest(
+          runtime.config,
+          'GET',
+          `/pair/${encodeURIComponent(id)}`
+        )
+        const pairing = data?.pairing as RemotePairingView
+        if (!pairing?.sessionId) continue
+        if (ownerAccountId && pairing.ownerAccountId && pairing.ownerAccountId !== ownerAccountId) {
+          continue
+        }
+        if (pairing.status === 'completed' && pairing.record) {
+          const incoming = pairing.record as SubBotRecord
+          const current = await subBotStore.get(incoming.botId).catch(() => null)
+          const record =
+            current && current.sessionId === incoming.sessionId
+              ? current
+              : await subBotStore.upsert(incoming).catch(() => null)
+          if (record) {
+            try {
+              await this.assignBot({
+                botId: record.botId,
+                name: record.name,
+                env: undefined,
+                nodeId: runtime.config.id,
+                record,
+                remoteSession: true,
+                sessionMode: 'node',
+              })
+              this.pairingNodes.delete(pairing.sessionId)
+              logEvent('info', {
+                scope: 'controller',
+                event: 'pair-completed',
+                nodeId: runtime.config.id,
+                nodeName: runtime.config.name,
+                botId: record.botId,
+                message: 'Sub bot vinculado y asignado en su nodo.',
+              })
+            } catch (error) {
+              pairing.error = pairing.error || `Vinculado, pero no se pudo iniciar: ${toErrorMessage(error)}`
+              logEvent('warn', {
+                scope: 'controller',
+                event: 'pair-assign-failed',
+                nodeId: runtime.config.id,
+                nodeName: runtime.config.name,
+                botId: record.botId,
+                message: 'El sub bot quedó vinculado pero no se pudo asignar.',
+                error,
+              })
+            }
+          }
+        }
+        this.pairingNodes.set(pairing.sessionId, {
+          nodeId: runtime.config.id,
+          ownerAccountId: pairing.ownerAccountId || ownerAccountId || '',
+        })
+        return { pairing, nodeId: runtime.config.id }
+      } catch {
+      }
+    }
+    return null
+  }
+
+  async cancelPairing(pairingId: string, ownerAccountId?: string): Promise<boolean> {
+    const id = String(pairingId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100)
+    if (!id) return false
+    const known = this.pairingNodes.get(id)
+    if (ownerAccountId && known && known.ownerAccountId !== ownerAccountId) return false
+    const preferred = known?.nodeId
+    const runtimes = [...this.runtimes.values()]
+    runtimes.sort((left, right) => {
+      if (left.config.id === preferred) return -1
+      if (right.config.id === preferred) return 1
+      return 0
+    })
+    for (const runtime of runtimes) {
+      if (!runtime.config.enabled) continue
+      try {
+        const suffix = ownerAccountId
+          ? `?ownerAccountId=${encodeURIComponent(ownerAccountId)}`
+          : ''
+        await this.agentRequest(
+          runtime.config,
+          'DELETE',
+          `/pair/${encodeURIComponent(id)}${suffix}`
+        )
+        this.pairingNodes.delete(id)
+        logEvent('info', {
+          scope: 'controller',
+          event: 'pair-cancel',
+          nodeId: runtime.config.id,
+          nodeName: runtime.config.name,
+          message: 'Vinculación cancelada.',
+        })
+        return true
+      } catch {
+      }
+    }
+    this.pairingNodes.delete(id)
+    return false
+  }
+
   async assignBot(input: AssignBotInput): Promise<Assignment> {
     const botId = normalizeBotId(input.botId)
     return this.enqueueBotAssign(botId, () => this.assignBotInternal(input, botId))
@@ -1297,6 +1509,11 @@ export class MultiServerController {
       env.RAYLAIS_API_KEY = process.env.RAYLAIS_API_KEY
     }
     const existing = multiServerStore.getAssignment(botId)
+    const nodeLocal = existing?.sessionMode === 'node' || input.sessionMode === 'node' || Boolean(input.remoteSession)
+    if (existing?.sessionMode === 'node' && input.nodeId && input.nodeId !== existing.nodeId) {
+      throw new Error('La sesión de este sub bot es local del nodo; para moverlo hay que re-vincularlo.')
+    }
+    const pinnedNodeId = input.nodeId || (existing?.sessionMode === 'node' ? existing.nodeId : undefined)
     let record = input.record || (await subBotStore.get(botId).catch(() => null))
     if (!record) record = null
     if (record && record.botId !== botId) throw new Error('El registro no corresponde al sub bot.')
@@ -1317,12 +1534,12 @@ export class MultiServerController {
         runtime.status === 'online' &&
         bot &&
         (bot.status === 'running' || bot.status === 'starting') &&
-        (!input.nodeId || input.nodeId === runtime.config.id)
+        (!pinnedNodeId || pinnedNodeId === runtime.config.id)
       ) {
         await this.prepareLocalBot(botId)
         return existing
       }
-      const exported = await this.exportAssignmentSession(existing)
+      const exported = nodeLocal ? true : await this.exportAssignmentSession(existing)
       const existingRuntime = this.runtimes.get(existing.nodeId)
       if (
         !exported &&
@@ -1345,16 +1562,19 @@ export class MultiServerController {
     const name = String(input.name || record?.name || botId).trim().slice(0, 80) || botId
     const localRecord = await this.prepareLocalBot(botId)
     let session = input.session || null
-    if (!session) {
+    if (!session && !nodeLocal) {
       const sessionId = record?.sessionId || localRecord?.sessionId
       if (!sessionId) {
         throw new Error('La sesión del sub bot no existe en el servidor principal.')
       }
       session = await readLocalSession(sessionId)
     }
+    if (nodeLocal && !record?.sessionId) {
+      throw new Error('Falta el registro local del sub bot en el nodo.')
+    }
     const candidates = await this.chooseCandidates(
       'No hay servidores con recursos disponibles.',
-      input.nodeId,
+      pinnedNodeId,
       Boolean(record)
     )
     let lastError: unknown = null
@@ -1367,7 +1587,7 @@ export class MultiServerController {
             name,
             env,
             record,
-            session,
+            session: session || undefined,
           })
           const bot = (response.state?.bots || []).find((item: any) => item.botId === botId)
           const now = new Date().toISOString()
@@ -1381,6 +1601,7 @@ export class MultiServerController {
             updatedAt: now,
             movedAt: now,
             lastError: bot?.lastError || null,
+            sessionMode: nodeLocal ? 'node' : 'main',
           }
           const saved = multiServerStore.saveAssignment(assignment)
           this.localStopped.add(botId)
@@ -1538,6 +1759,15 @@ export class MultiServerController {
       )
       if (response.state) this.applyState(runtime, response.state)
       this.heldAssignments.delete(id)
+      const current = multiServerStore.getAssignment(id)
+      if (current) {
+        multiServerStore.saveAssignment({
+          ...current,
+          restartAttempts: 0,
+          nextRestartAt: null,
+          updatedAt: new Date().toISOString(),
+        })
+      }
       return true
     })
   }
@@ -1546,6 +1776,9 @@ export class MultiServerController {
     const id = normalizeBotId(botId)
     const assignment = multiServerStore.getAssignment(id)
     if (!assignment) throw new Error('El sub bot no tiene una asignación.')
+    if (assignment.sessionMode === 'node' && target !== assignment.nodeId) {
+      throw new Error('La sesión de este sub bot es local del nodo; para moverlo hay que re-vincularlo.')
+    }
     const targetRuntime = this.runtimeFor(target)
     const moved = await this.relocate(assignment, targetRuntime.config.id, true)
     if (!moved) throw new Error('No se pudo mover el sub bot al servidor indicado.')
@@ -1553,6 +1786,16 @@ export class MultiServerController {
   }
 
   private async relocate(assignment: Assignment, nodeId?: string, force = false): Promise<boolean> {
+    if (assignment.sessionMode === 'node') {
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'pinned-local-session',
+        nodeId: assignment.nodeId,
+        botId: assignment.botId,
+        message: 'La sesión es local del nodo; no se mueve automáticamente. Requiere re-vincularlo.',
+      })
+      return false
+    }
     if (!force && assignment.movedAt) {
       const age = Date.now() - Date.parse(assignment.movedAt)
       if (Number.isFinite(age) && age < this.options.moveCooldownMs) return false

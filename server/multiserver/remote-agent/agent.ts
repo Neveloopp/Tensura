@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -38,6 +39,7 @@ import {
   type BotRuntime,
   type BotRuntimeStatus,
   type SessionBundle,
+  type RemotePairingView,
 } from './protocol.ts'
 
 type AgentOptions = {
@@ -65,6 +67,7 @@ type ManagedBot = {
   restarts: number
   exitCode: number | null
   lastError: string | null
+  lastOutput: string | null
   intentionalStop: boolean
   restartTimer: NodeJS.Timeout | null
 }
@@ -278,6 +281,16 @@ export class MultiServerAgent {
   }
   private lastLog = new Map<string, { line: string; at: number }>()
   private assignQueue: Promise<unknown> = Promise.resolve()
+  private pairings = new Map<
+    string,
+    {
+      child: ChildProcess
+      stateFile: string
+      storeFile: string
+      sessionId: string
+      createdAt: number
+    }
+  >()
 
   constructor(options: Partial<AgentOptions> = {}) {
     const defaults = parseArgs([])
@@ -299,6 +312,240 @@ export class MultiServerAgent {
 
   private botDataFile(botId: string): string {
     return path.join(DATA_ROOT, `${normalizeBotId(botId)}.json`)
+  }
+
+  private pairStateFile(pairId: string): string {
+    return path.join(BOT_ROOT, 'database', 'multiserver-pairs', `${pairId}.json`)
+  }
+
+  private pairStoreFile(pairId: string): string {
+    return path.join(BOT_ROOT, 'database', 'multiserver-pairs', `${pairId}.store.json`)
+  }
+
+  private async findPairingStateFile(id: string): Promise<string | null> {
+    const direct = this.pairStateFile(id)
+    if (fs.existsSync(direct)) return direct
+    const dir = path.dirname(direct)
+    const safe = String(id || '').replace(/[^a-zA-Z0-9_-]/g, '')
+    if (!safe) return null
+    try {
+      const entries = await fs.promises.readdir(dir)
+      for (const entry of entries) {
+        if (!entry.endsWith('.json') || entry.endsWith('.store.json')) continue
+        const file = path.join(dir, entry)
+        try {
+          const raw = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+          if (raw?.sessionId === safe || raw?.pairId === safe) return file
+        } catch {
+        }
+      }
+    } catch {
+    }
+    return null
+  }
+
+  private async readPairingState(id: string): Promise<RemotePairingView | null> {
+    try {
+      const file = await this.findPairingStateFile(id)
+      if (!file) return null
+      const raw = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+      const status = [
+        'pairing',
+        'connecting',
+        'online',
+        'offline',
+        'disabled',
+        'error',
+        'completed',
+      ].includes(raw?.status)
+        ? (raw.status as RemotePairingView['status'])
+        : 'error'
+      return {
+        sessionId: String(raw?.sessionId || ''),
+        pairId: String(raw?.pairId || ''),
+        method: raw?.method === 'code' ? 'code' : raw?.method === 'qr' ? 'qr' : null,
+        status,
+        botId: String(raw?.botId || ''),
+        qr: String(raw?.qr || ''),
+        code: String(raw?.code || ''),
+        error: String(raw?.error || ''),
+        ownerAccountId: String(raw?.ownerAccountId || ''),
+        record: raw?.record || null,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private async finalizePairing(id: string, state: RemotePairingView): Promise<RemotePairingView> {
+    if (state.status === 'completed' || state.status === 'error') {
+      for (const [key, job] of this.pairings) {
+        if (key === state.pairId || job.sessionId === state.sessionId) this.pairings.delete(key)
+      }
+    }
+    if (state.status !== 'completed' || !state.record?.botId) return state
+    try {
+      const file = await this.findPairingStateFile(id)
+      if (!file) return state
+      const raw = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+      if (raw?.finalized) return state
+      const record = normalizeAgentRecord(state.record)
+      if (!record) throw new Error('El registro de la vinculación es inválido.')
+      await this.writeRecord(record)
+      const storeId = String(raw?.pairId || state.pairId || id)
+      await fs.promises.rm(this.pairStoreFile(storeId), { force: true })
+      raw.finalized = true
+      raw.finalizedAt = new Date().toISOString()
+      await writeJsonAtomic(file, raw)
+    } catch (error) {
+      this.writeLog('warn', 'pair-finalize-failed', {
+        pairId: state.pairId || id,
+        message: toErrorMessage(error),
+      })
+    }
+    return state
+  }
+
+  private async startPairing(input: {
+    method?: unknown
+    phone?: unknown
+    managerPhone?: unknown
+    ownerAccountId?: unknown
+  }): Promise<RemotePairingView> {
+    if (!this.realBotRuntime()) throw new HttpError(409, 'El runtime real de sub bots no está disponible.')
+    if (this.drain) throw new HttpError(409, 'El nodo está en mantenimiento.')
+    if (this.bots.size + this.pairings.size >= this.options.maxBots) {
+      throw new HttpError(409, 'El nodo alcanzó el máximo de sub bots.')
+    }
+    if (this.metrics.memFree < this.options.reserveMemMb) {
+      throw new HttpError(409, 'El nodo no tiene memoria libre suficiente para vincular.')
+    }
+    const method = input.method === 'code' ? 'code' : 'qr'
+    const phone = String(input.phone || '').replace(/\D/g, '')
+    const managerPhone = String(input.managerPhone || '').replace(/\D/g, '')
+    const ownerAccountId = String(input.ownerAccountId || '').trim()
+    if (!ownerAccountId) throw new HttpError(400, 'Falta la cuenta que solicita la vinculación.')
+    if (method === 'code' && (phone.length < 7 || phone.length > 15)) {
+      throw new HttpError(400, 'El teléfono debe tener entre 7 y 15 dígitos.')
+    }
+    const pairId = `pair-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`
+    const stateFile = this.pairStateFile(pairId)
+    const storeFile = this.pairStoreFile(pairId)
+    await fs.promises.mkdir(path.dirname(stateFile), { recursive: true })
+    await writeJsonAtomic(storeFile, { version: 1, bots: [] })
+    const workerPath = path.join(AGENT_DIR, 'pair-worker.ts')
+    const nativeTypescript = ['strip', 'transform'].includes(
+      String((process.features as any)?.typescript || '')
+    )
+    const args = nativeTypescript
+      ? ['--experimental-strip-types', workerPath]
+      : ['--import', 'tsx', workerPath]
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MULTISERVER_BOT_ROOT: BOT_ROOT,
+      MULTISERVER_NODE_ID: this.nodeId,
+      MULTISERVER_NODE_NAME: this.nodeName,
+      MULTISERVER_PAIR_ID: pairId,
+      MULTISERVER_PAIR_STATE: stateFile,
+      MULTISERVER_PAIR_STORE: storeFile,
+      MULTISERVER_PAIR_METHOD: method,
+      MULTISERVER_PAIR_PHONE: phone,
+      MULTISERVER_PAIR_MANAGER: managerPhone,
+      MULTISERVER_PAIR_OWNER: ownerAccountId,
+      SUBBOT_SUPERVISOR_ENABLED: '0',
+      SUBBOT_SESSION_DIR: SESSION_ROOT,
+    }
+    const child = spawn(process.execPath, args, {
+      cwd: BOT_ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stderr = ''
+    child.stdout?.on('data', chunk => {
+      this.writeLog('info', 'pair-output', {
+        pairId,
+        message: String(chunk).slice(0, 2000),
+      })
+    })
+    child.stderr?.on('data', chunk => {
+      stderr = `${stderr}${String(chunk)}`.slice(-4000)
+      this.writeLog('warn', 'pair-output', {
+        pairId,
+        message: String(chunk).slice(0, 2000),
+      })
+    })
+    this.pairings.set(pairId, {
+      child,
+      stateFile,
+      storeFile,
+      sessionId: '',
+      createdAt: Date.now(),
+    })
+    this.writeLog('info', 'pair-start', {
+      pairId,
+      message: `Vinculación ${method} iniciada en ${this.nodeName}.`,
+    })
+
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 250))
+      const state = await this.readPairingState(pairId)
+      if (state) {
+        const job = this.pairings.get(pairId)
+        if (job) job.sessionId = state.sessionId
+        return state
+      }
+      if (child.exitCode !== null) break
+    }
+    try {
+      child.kill('SIGKILL')
+    } catch {
+    }
+    this.pairings.delete(pairId)
+    throw new HttpError(
+      502,
+      `El worker de vinculación no respondió.${stderr ? ` ${stderr.trim().slice(0, 300)}` : ''}`
+    )
+  }
+
+  private async cancelPairing(id: string): Promise<boolean> {
+    const job =
+      this.pairings.get(id) ||
+      [...this.pairings.values()].find(item => item.sessionId === id)
+    let state: RemotePairingView | null = null
+    try {
+      const file = await this.findPairingStateFile(id)
+      if (file) state = JSON.parse(await fs.promises.readFile(file, 'utf8'))
+    } catch {
+    }
+    if (job?.child && job.child.exitCode === null) {
+      job.child.kill('SIGTERM')
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => {
+          try {
+            job.child.kill('SIGKILL')
+          } catch {
+          }
+          resolve()
+        }, 3_000)
+        job.child.once('exit', () => {
+          clearTimeout(timer)
+          resolve()
+        })
+      })
+    }
+    if (job) {
+      for (const [key, value] of this.pairings) {
+        if (value === job) this.pairings.delete(key)
+      }
+    }
+    if (state?.status !== 'completed' && state?.sessionId) {
+      await fs.promises.rm(this.sessionDir(state.sessionId), { recursive: true, force: true })
+    }
+    const storeId = String(state?.pairId || id)
+    await fs.promises.rm(this.pairStateFile(String(state?.pairId || id)), { force: true })
+    await fs.promises.rm(this.pairStoreFile(storeId), { force: true })
+    return Boolean(job || state)
   }
 
   private sessionDir(sessionId: string): string {
@@ -505,6 +752,9 @@ export class MultiServerAgent {
     this.writeLog('info', 'agent-started', {
       message: `Agente escuchando en ${this.options.host}:${this.options.port}.`,
     })
+    this.writeLog('info', 'agent-runtime', {
+      message: `Node ${process.version}; typescript=${String((process.features as any)?.typescript || 'no')}; worker=${this.options.workerCommand ? 'override' : 'auto'}.`,
+    })
 
     return {
       host: this.options.host,
@@ -520,6 +770,13 @@ export class MultiServerAgent {
     this.stopping = true
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = null
+    for (const job of this.pairings.values()) {
+      try {
+        job.child.kill('SIGTERM')
+      } catch {
+      }
+    }
+    this.pairings.clear()
     for (const bot of this.bots.values()) {
       bot.intentionalStop = true
       if (bot.restartTimer) clearTimeout(bot.restartTimer)
@@ -689,13 +946,50 @@ export class MultiServerAgent {
             nodeId: this.nodeId,
             name: this.nodeName,
             version: MULTISERVER_VERSION,
+            nodeVersion: process.version,
+            typescript: String((process.features as any)?.typescript || ''),
+            workerCommand: this.options.workerCommand ? 'override' : 'auto',
             syncRolling: true,
             startedAt: this.startedAt,
             uptimeSec: Math.round(process.uptime()),
             bots: this.bots.size,
+            pairings: this.pairings.size,
             drain: this.drain,
           },
         })
+      }
+
+      if (method === 'POST' && url.pathname === '/pair') {
+        const body = await readJson(req, 64 * 1024)
+        const state = await this.startPairing({
+          method: body?.method,
+          phone: body?.phone,
+          managerPhone: body?.managerPhone,
+          ownerAccountId: body?.ownerAccountId,
+        })
+        return json(res, 200, { ok: true, pairing: state })
+      }
+
+      const pairMatch = url.pathname.match(/^\/pair\/([a-zA-Z0-9_-]+)$/)
+      if (pairMatch && method === 'GET') {
+        const state = await this.readPairingState(pairMatch[1])
+        if (!state) return json(res, 404, { ok: false, error: 'Vinculación no encontrada.' })
+        return json(res, 200, {
+          ok: true,
+          pairing: await this.finalizePairing(pairMatch[1], state),
+        })
+      }
+
+      if (pairMatch && method === 'DELETE') {
+        const owner = String(url.searchParams.get('ownerAccountId') || '').trim()
+        const state = await this.readPairingState(pairMatch[1])
+        if (!state) return json(res, 404, { ok: false, error: 'Vinculación no encontrada.' })
+        if (owner && state.ownerAccountId && state.ownerAccountId !== owner) {
+          return json(res, 403, { ok: false, error: 'La vinculación pertenece a otra cuenta.' })
+        }
+        const removed = await this.cancelPairing(pairMatch[1])
+        if (!removed) return json(res, 404, { ok: false, error: 'Vinculación no encontrada.' })
+        return json(res, 200, { ok: true })
       }
 
       if (method === 'GET' && url.pathname === '/state') {
@@ -1037,6 +1331,7 @@ export class MultiServerAgent {
       restarts: 0,
       exitCode: null,
       lastError: null,
+      lastOutput: null,
       intentionalStop: false,
       restartTimer: null,
     }
@@ -1069,7 +1364,13 @@ export class MultiServerAgent {
           windowsHide: true,
         })
       } else {
-        child = spawn(process.execPath, ['--import', 'tsx', String(worker.workerPath)], {
+        const nativeTypescript = ['strip', 'transform'].includes(
+          String((process.features as any)?.typescript || '')
+        )
+        const args = nativeTypescript
+          ? ['--experimental-strip-types', String(worker.workerPath)]
+          : ['--import', 'tsx', String(worker.workerPath)]
+        child = spawn(process.execPath, args, {
           cwd: worker.cwd,
           env,
           stdio,
@@ -1117,6 +1418,8 @@ export class MultiServerAgent {
       const previous = this.lastLog.get(botId)
       if (previous && previous.line === line && now - previous.at < 30_000) continue
       this.lastLog.set(botId, { line, at: now })
+      const managed = this.bots.get(botId)
+      if (managed) managed.lastOutput = line.slice(0, 500)
       console.log(`[subbot:${botId}] ${line}`)
       if (
         /error|failed|invalid|exception|conflict|logged out|connection closed|stream errored|401|403|440|rate.?limit/i.test(
@@ -1156,7 +1459,8 @@ export class MultiServerAgent {
     }
     if (bot.restarts >= 3) {
       bot.status = 'error'
-      bot.lastError = `El proceso terminó (${code ?? signal ?? 'sin código'}).`
+      const detail = bot.lastOutput ? `: ${bot.lastOutput}` : ''
+      bot.lastError = `El proceso terminó (${code ?? signal ?? 'sin código'})${detail}`.slice(0, 500)
       this.writeLog('error', 'bot-exit', {
         botId: bot.input.botId,
         code,

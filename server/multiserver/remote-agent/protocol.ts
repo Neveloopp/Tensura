@@ -120,6 +120,9 @@ export type Assignment = {
   updatedAt: string
   movedAt: string | null
   lastError: string | null
+  restartAttempts?: number
+  nextRestartAt?: string | null
+  sessionMode?: 'main' | 'node'
 }
 
 export type NodeView = Omit<NodeConfig, 'token'> & {
@@ -165,6 +168,21 @@ export type AssignBotInput = {
   nodeId?: string
   record?: AgentSubBotRecord
   session?: SessionBundle
+  remoteSession?: boolean
+  sessionMode?: 'main' | 'node'
+}
+
+export type RemotePairingView = {
+  sessionId: string
+  pairId?: string
+  method: 'qr' | 'code' | null
+  status: 'pairing' | 'connecting' | 'online' | 'offline' | 'disabled' | 'error' | 'completed'
+  botId: string
+  qr: string
+  code: string
+  error: string
+  ownerAccountId?: string
+  record?: AgentSubBotRecord | null
 }
 
 export type AgentAssignInput = {

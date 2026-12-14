@@ -7,6 +7,7 @@ Servidor principal                 Servidor remoto
   controller.ts                      remote-agent/
     WebSocket + HTTP + token  --->     agent.ts
                                        subbot-worker.ts (bots reales)
+                                       pair-worker.ts (vinculación local)
                                        worker.ts (simulación)
 ```
 
@@ -43,6 +44,10 @@ El controlador envía el registro y la sesión por HTTP; el agente los escribe e
 
 Si no defines `MULTISERVER_TOKEN`, el agente genera uno y lo guarda en `database/multiserver-agent.json` con permisos `600`. Usa un token distinto por servidor.
 
+### Vinculación local en el nodo
+
+El panel puede vincular un sub bot directamente en el nodo, sin enviar la sesión desde el principal. El agente levanta `pair-worker.ts` con un almacén temporal en `database/multiserver-pairs/<pairId>.store.json` y el directorio real `Sessions/SubBots`. Al completarse la vinculación, el agente escribe `database/multiserver-bots/<botId>.json`, conserva la sesión en el nodo y el controlador solo crea la asignación con `remoteSession`/`sessionMode: "node"`. La sesión no se exporta al principal y no se puede mover a otro nodo sin volver a vincular.
+
 ## Variables de entorno
 
 ```bash
@@ -64,6 +69,7 @@ MULTISERVER_DATA_ROOT=database/multiserver-bots
 MULTISERVER_SESSION_MAX_MB=32
 MULTISERVER_SESSION_MAX_FILES=20000
 SUBBOT_SUPERVISOR_ENABLED=0
+SUBBOT_BROWSER=ubuntu
 ```
 
 `MULTISERVER_WORKER_COMMAND` es un override total por comando. `MULTISERVER_WORKER` vacío activa la selección automática; rellénalo solo para forzar un worker concreto.
@@ -88,4 +94,7 @@ Todas las rutas requieren `Authorization: Bearer <token>`:
 - `POST /bots/:botId/stop`
 - `POST /bots/:botId/restart`
 - `POST /drain`
+- `POST /pair` con `{ "method": "qr|code", "phone": "", "managerPhone": "", "ownerAccountId": "" }`
+- `GET /pair/:sessionId` (estado QR/código o registro completado)
+- `DELETE /pair/:sessionId?ownerAccountId=...` (cancela y limpia una vinculación pendiente)
 - `WS /ws?token=<token>`

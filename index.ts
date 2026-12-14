@@ -747,6 +747,27 @@ installConsoleFilter()
         port,
         ownerPhone,
         ownerPassword,
+        pairing: {
+          createPairing: async input => {
+            if (!controller) throw new Error('El multiserver no está disponible.')
+            const result = await controller.createPairing({
+              method: input.method,
+              phone: input.phone,
+              managerPhone: input.managerPhone,
+              ownerAccountId: input.ownerAccountId,
+            })
+            return result.pairing
+          },
+          getPairing: async (pairingId, ownerAccountId) => {
+            if (!controller) return null
+            const result = await controller.getPairing(pairingId, ownerAccountId)
+            return result?.pairing || null
+          },
+          cancelPairing: async (pairingId, ownerAccountId) => {
+            if (!controller) return false
+            return controller.cancelPairing(pairingId, ownerAccountId)
+          },
+        },
         removeRemoteBot: async botId => {
           if (controller) await controller.removeBot(botId)
         },

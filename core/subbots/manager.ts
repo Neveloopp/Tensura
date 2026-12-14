@@ -33,6 +33,15 @@ const logger = pino({ level: 'silent' })
 const SESSION_ROOT = path.resolve(process.env.SUBBOT_SESSION_DIR || path.join('Sessions', 'SubBots'))
 const PAIRING_TTL = Math.max(60_000, Number(process.env.SUBBOT_PAIRING_TTL_MS || 180_000))
 const SUPERVISOR_INTERVAL = Math.max(15_000, Number(process.env.SUBBOT_SUPERVISOR_MS || 30_000))
+function subBotBrowser() {
+  const value = String(process.env.SUBBOT_BROWSER || '').trim().toLowerCase()
+  if (value === 'android') return Browsers.android('Chrome')
+  if (value === 'macos') return Browsers.macOS('Chrome')
+  if (value === 'windows') return Browsers.windows('Chrome')
+  if (value === 'baileys') return Browsers.baileys('Chrome')
+  return Browsers.ubuntu('Chrome')
+}
+
 const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
   String(process.env.SUBBOT_SUPERVISOR_ENABLED ?? '1').trim()
 )
@@ -668,7 +677,7 @@ export class SubBotManager {
         version,
         logger,
         printQRInTerminal: false,
-        browser: Browsers.ubuntu('Chrome'),
+        browser: subBotBrowser(),
         auth: {
           creds: state.creds,
           keys: makeCacheableSignalKeyStore(state.keys, logger),

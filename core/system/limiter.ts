@@ -18,12 +18,17 @@ export class TaskPool {
   private active = 0
   private queue: Waiter[] = []
 
-  constructor(
-    private name: string,
-    private limit: number,
-    private maxQueue = 8,
-    private waitTimeoutMs = 30_000
-  ) {}
+  private name: string
+  private limit: number
+  private maxQueue: number
+  private waitTimeoutMs: number
+
+  constructor(name: string, limit: number, maxQueue = 8, waitTimeoutMs = 30_000) {
+    this.name = name
+    this.limit = limit
+    this.maxQueue = maxQueue
+    this.waitTimeoutMs = waitTimeoutMs
+  }
 
   get pending() {
     return this.queue.length

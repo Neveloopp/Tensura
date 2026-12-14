@@ -3,7 +3,7 @@ import http from 'http'
 import path from 'path'
 import crypto from 'crypto'
 import { fileURLToPath } from 'url'
-import type { SubBotManager, SubBotView } from '../subbots/manager.ts'
+import type { PairingView, SubBotManager, SubBotView } from '../subbots/manager.ts'
 import { webAccountStore, type WebAccount, type WebAccountRole } from './accounts.ts'
 import { decryptSecret, encryptSecret, maskSecret } from './secrets.ts'
 import { purgeEnforced, purgeUnregistered, preRegistrationDeadline } from './preRegistration.ts'
@@ -125,8 +125,20 @@ type RemoteBotView = {
   lastError?: string | null
 }
 
+type PairingBackend = {
+  createPairing: (input: {
+    method: 'qr' | 'code'
+    phone?: string
+    managerPhone: string
+    ownerAccountId: string
+  }) => Promise<PairingView>
+  getPairing: (sessionId: string, ownerAccountId?: string) => Promise<PairingView | null>
+  cancelPairing: (sessionId: string, ownerAccountId?: string) => Promise<boolean>
+}
+
 type WebOptions = {
   manager: SubBotManager
+  pairing?: PairingBackend
   host: string
   port: number
   ownerPhone?: string
@@ -1328,7 +1340,8 @@ export class SubBotWebServer {
     if (pathname === '/api/pairings' && method === 'POST') {
       if (!this.requireSession(req, res, true)) return
       const body = await readJson(req, 8 * 1024)
-      const data = await this.options.manager.createPairing({
+      const pairings = this.options.pairing || this.options.manager
+      const data = await pairings.createPairing({
         method: body.method === 'code' ? 'code' : 'qr',
         phone: body.phone,
         managerPhone: session.phone,
@@ -1339,13 +1352,15 @@ export class SubBotWebServer {
 
     const pairingMatch = pathname.match(/^\/api\/pairings\/([a-zA-Z0-9_-]+)$/)
     if (pairingMatch && method === 'GET') {
-      const data = await this.options.manager.getPairing(pairingMatch[1], scope)
+      const pairings = this.options.pairing || this.options.manager
+      const data = await pairings.getPairing(pairingMatch[1], scope)
       if (!data) return json(res, 404, { ok: false, error: 'Vinculación no encontrada.' })
       return json(res, 200, { ok: true, data })
     }
     if (pairingMatch && method === 'DELETE') {
       if (!this.requireSession(req, res, true)) return
-      const removed = await this.options.manager.cancelPairing(pairingMatch[1], scope)
+      const pairings = this.options.pairing || this.options.manager
+      const removed = await pairings.cancelPairing(pairingMatch[1], scope)
       if (!removed) return json(res, 404, { ok: false, error: 'Vinculación no encontrada.' })
       return json(res, 200, { ok: true })
     }
