@@ -80,7 +80,7 @@ Actualizado: 2026-12-15
 - [x] Añadir `core/mainTestControl.ts` con listener de consola (`tensura:test`) iniciado al abrir la conexión principal.
 - [x] Comandos: `status`, `recent [limite]`, `send <texto>`, `inject [--from <jid|numero>] [--quote <id>] <texto>`; el destino queda fijo al grupo `120363431175089392@g.us` y `inject` ejecuta el pipeline real de AFK + `handler` usando el socket principal.
 - [x] Integrar observación de mensajes recientes del grupo de pruebas y arranque de consola en `index.ts`; evitar fallos de cita con IDs sintéticos mediante fallback sin `quoted`.
-- [x] Registrar cada ejecución y resultado de la consola en `database/logs/main-test-control.log` para leerlo desde el entorno de control, incluyendo resumen de respuestas enviadas por `inject` y estado de nodos con `nodes`.
+- [x] Registrar cada ejecución y resultado de la consola en `database/logs/main-test-control.log` para leerlo desde el entorno de control, incluyendo resumen de respuestas enviadas por `inject` y estado de nodos con `nodes` (trabajadores, capacidad, estados de asignaciones, errores y score).
 - [x] Pasar typecheck backend, prueba local `main-test-control.test.ts` y `git diff --check`.
 - [ ] Commit, push y despliegue en `amateus`, `tg1` y `tg2`.
 - [ ] Probar el control por consola en producción y las pruebas reales de `.ver`, `.s` (pack), AFK y subbots en el grupo de pruebas.

@@ -350,13 +350,27 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
         const bots = node.bots || []
         const running = bots.filter(bot => bot.status === 'running').length
         const errors = bots.filter(bot => bot.status === 'error' || bot.status === 'exited').length
+        const statusCounts: Record<string, number> = {}
+        for (const assignment of snapshot.assignments || []) {
+          if (assignment.nodeId !== node.id) continue
+          const key = String(assignment.status || 'unknown')
+          statusCounts[key] = (statusCounts[key] || 0) + 1
+        }
+        const states =
+          Object.entries(statusCounts)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, count]) => `${key}:${count}`)
+            .join(',') || 'none'
         const parts = [
           `node=${node.name}`,
           `status=${node.status}`,
           `realBots=${node.realBots ? 'yes' : 'no'}`,
           `running=${running}/${bots.length}`,
+          `maxBots=${node.maxBots}`,
           `errors=${errors}`,
           `assigned=${node.assignments}`,
+          `states=${states}`,
+          `score=${typeof node.score === 'number' ? node.score.toFixed(3) : '-'}`,
           `seen=${node.lastSeenAt || ''}`,
         ]
         if (node.lastError) parts.push(`lastError=${String(node.lastError).slice(0, 180)}`)
