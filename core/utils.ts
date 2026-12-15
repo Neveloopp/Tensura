@@ -13,6 +13,8 @@ const groupMetaPending = new Map<string, Promise<any>>()
 const groupMetaVersion = new Map<string, number>()
 const lidCache = new Map<string, { data: string; ts: number }>()
 const lidPending = new Map<string, Promise<string>>()
+const pnLidCache = new Map<string, { data: string; ts: number }>()
+const pnLidPending = new Map<string, Promise<string>>()
 const META_TTL = 5 * 60 * 1000
 const LID_TTL = 24 * 60 * 60 * 1000
 const META_TIMEOUT = 8000
@@ -194,6 +196,7 @@ export function unwrapMessage(message: any): any {
   if (message.viewOnceMessageV2Extension?.message) return unwrapMessage(message.viewOnceMessageV2Extension.message)
   if (message.documentWithCaptionMessage?.message) return unwrapMessage(message.documentWithCaptionMessage.message)
   if (message.editedMessage?.message) return unwrapMessage(message.editedMessage.message)
+  if (message.associatedChildMessage?.message) return unwrapMessage(message.associatedChildMessage.message)
   return message
 }
 
@@ -409,6 +412,48 @@ export async function resolveLidToRealJid(jid: string, sock: any, groupJid = '')
   }
 
   return target
+}
+
+export async function resolveRealJidToLid(jid: string, sock: any, groupJid = ''): Promise<string> {
+  const target = normalizeJid(jid)
+  if (!target) return ''
+  if (target.endsWith('@lid')) return target
+  if (!target.endsWith('@s.whatsapp.net')) return ''
+
+  const cached = pnLidCache.get(target)
+  if (cached && Date.now() - cached.ts < LID_TTL) return cached.data
+
+  if (groupJid) {
+    try {
+      const meta = await getCachedGroupMeta(sock, groupJid)
+      const participant = findGroupParticipant(meta, target)
+      const lid = normalizeJid(participant?.lid)
+      if (lid.endsWith('@lid')) {
+        pnLidCache.set(target, { data: lid, ts: Date.now() })
+        return lid
+      }
+    } catch {}
+  }
+
+  try {
+    const mapping = sock?.signalRepository?.lidMapping
+    if (typeof mapping?.getLIDForPN === 'function') {
+      let pending = pnLidPending.get(target)
+      if (!pending) {
+        pending = withTimeout(Promise.resolve(mapping.getLIDForPN(target)), LID_TIMEOUT, '')
+          .then(lid => normalizeJid(lid))
+          .finally(() => pnLidPending.delete(target))
+        pnLidPending.set(target, pending)
+      }
+      const resolved = await pending
+      if (resolved && resolved.endsWith('@lid')) {
+        pnLidCache.set(target, { data: resolved, ts: Date.now() })
+        return resolved
+      }
+    }
+  } catch {}
+
+  return ''
 }
 
 export function mentionJid(jid: string): string {

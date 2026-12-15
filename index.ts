@@ -30,6 +30,7 @@ import { smsg } from './core/message.ts'
 import { rememberAlbums } from './core/album.ts'
 import { rememberAudioSticker } from './core/messageCache.ts'
 import { rememberViewOnce } from './core/viewOnce.ts'
+import { rememberQuotedMedia } from './core/mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from './core/incoming.ts'
 import { handleAfkMessage } from './core/afk.ts'
 import { recordGroupMessage } from './core/groupActivity.ts'
@@ -543,6 +544,9 @@ async function startBot() {
 
       let appendCandidates = 0
       for (const raw of messages || []) {
+        rememberAudioSticker(raw)
+        rememberViewOnce(raw)
+        rememberQuotedMedia(raw)
         if (isAppend) {
           if (raw?.key?.fromMe) continue
           const chat = normalizeJid(raw?.key?.remoteJid)
@@ -552,8 +556,6 @@ async function startBot() {
           if (!stamp || Date.now() - stamp > 15 * 60_000) continue
           appendCandidates += 1
         }
-        rememberAudioSticker(raw)
-        rememberViewOnce(raw)
 
         const messageChat = normalizeJid(raw?.key?.remoteJid)
         const messageSender = normalizeJid(raw?.key?.participant || raw?.key?.remoteJid)

@@ -1,8 +1,17 @@
-import { unwrapMessage } from './utils.ts'
-
-const TTL_MS = 10 * 60 * 1000
+const TTL_MS = 24 * 60 * 60 * 1000
 const ALBUM_LIMIT = 200
 const ITEM_LIMIT = 20
+const WRAPPERS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+  'editedMessage',
+  'associatedChildMessage',
+  'groupStatusMessage',
+  'groupStatusMessageV2',
+]
 
 type AlbumItem = {
   raw: any
@@ -17,53 +26,61 @@ type AlbumEntry = {
 
 const albums = new Map<string, AlbumEntry>()
 const childToAlbum = new Map<string, string>()
-const parentByRawId = new Map<string, string>()
-
-function keyId(key: any): string {
-  const id = String(key?.id || '')
-  if (!id) return ''
-  const chat = String(key?.remoteJid || '')
-  const fromMe = key?.fromMe ? '1' : '0'
-  const participant = String(key?.participant || '')
-  return `${chat}:${fromMe}:${participant}:${id}`
-}
 
 function associationOf(raw: any): any {
-  const message = unwrapMessage(raw?.message)
-  return (
-    message?.messageContextInfo?.messageAssociation ||
-    raw?.message?.messageContextInfo?.messageAssociation ||
-    null
-  )
+  return findAssociation(raw?.message)
+}
+
+function findAssociation(node: any, depth = 0): any {
+  if (!node || typeof node !== 'object' || depth > 8) return null
+  const direct = node?.messageContextInfo?.messageAssociation
+  if (direct) return direct
+  for (const key of WRAPPERS) {
+    const inner = node?.[key]?.message
+    if (!inner) continue
+    const found = findAssociation(inner, depth + 1)
+    if (found) return found
+  }
+  return null
 }
 
 function isAlbumAssociation(value: any): boolean {
   return Number(value?.associationType) === 1 && Boolean(value?.parentMessageKey?.id)
 }
 
-function cleanup(now: number) {
-  for (const [parentId, album] of albums) {
-    if (now - album.ts <= TTL_MS) continue
-    for (const childId of album.items.keys()) {
-      if (childToAlbum.get(childId) === parentId) childToAlbum.delete(childId)
-    }
-    const rawParent = [...parentByRawId.entries()].find(([, value]) => value === parentId)?.[0]
-    if (rawParent) parentByRawId.delete(rawParent)
-    albums.delete(parentId)
+function dropAlbum(parentId: string) {
+  const album = albums.get(parentId)
+  if (!album) return
+  for (const childId of album.items.keys()) {
+    if (childToAlbum.get(childId) === parentId) childToAlbum.delete(childId)
   }
+  albums.delete(parentId)
+}
 
+function getAlbum(parentId: string): AlbumEntry | null {
+  const album = albums.get(parentId)
+  if (!album) return null
+  if (Date.now() - album.ts > TTL_MS) {
+    dropAlbum(parentId)
+    return null
+  }
+  return album
+}
+
+function touchAlbum(parentId: string, album: AlbumEntry) {
+  album.ts = Date.now()
+  albums.delete(parentId)
+  albums.set(parentId, album)
+}
+
+function cleanup(now: number) {
+  for (const [parentId, album] of [...albums]) {
+    if (now - album.ts > TTL_MS) dropAlbum(parentId)
+  }
   while (albums.size > ALBUM_LIMIT) {
     const oldest = albums.keys().next().value
     if (!oldest) break
-    const album = albums.get(oldest)
-    if (album) {
-      for (const childId of album.items.keys()) {
-        if (childToAlbum.get(childId) === oldest) childToAlbum.delete(childId)
-      }
-    }
-    const rawParent = [...parentByRawId.entries()].find(([, value]) => value === oldest)?.[0]
-    if (rawParent) parentByRawId.delete(rawParent)
-    albums.delete(oldest)
+    dropAlbum(oldest)
   }
 }
 
@@ -73,20 +90,24 @@ export function rememberAlbums(messages: any[]) {
     const association = associationOf(raw)
     if (!isAlbumAssociation(association)) continue
 
-    const parentId = keyId(association.parentMessageKey)
-    const parentRawId = String(association.parentMessageKey?.id || '')
+    const parentId = String(association.parentMessageKey?.id || '')
     const childId = String(raw?.key?.id || '')
     if (!parentId || !childId) continue
-    if (parentRawId) parentByRawId.set(parentRawId, parentId)
 
     let album = albums.get(parentId)
     if (!album) {
       album = { items: new Map(), ts: now }
       albums.set(parentId, album)
+    } else {
+      touchAlbum(parentId, album)
     }
 
+    const existing = album.items.get(childId)
     const parsedIndex = Number(association.messageIndex)
-    const index = Number.isFinite(parsedIndex) ? parsedIndex : album.items.size
+    const index = Number.isFinite(parsedIndex)
+      ? parsedIndex
+      : existing?.index ?? album.items.size
+    album.items.delete(childId)
     album.items.set(childId, { raw, index, ts: now })
     album.ts = now
     childToAlbum.set(childId, parentId)
@@ -105,18 +126,17 @@ function albumParentOf(id: any): string {
   const childId = String(id || '')
   if (!childId) return ''
   const mapped = childToAlbum.get(childId)
-  if (mapped && albums.has(mapped)) return mapped
-  const direct = parentByRawId.get(childId)
-  if (direct && albums.has(direct)) return direct
-  return albums.has(childId) ? childId : ''
+  if (mapped && getAlbum(mapped)) return mapped
+  if (getAlbum(childId)) return childId
+  return ''
 }
 
 export function albumForMessage(id: any): any[] {
   const parentId = albumParentOf(id)
   if (!parentId) return []
-  const album = albums.get(parentId)
+  const album = getAlbum(parentId)
   if (!album) return []
-  album.ts = Date.now()
+  touchAlbum(parentId, album)
   return [...album.items.values()]
     .sort((left, right) => left.index - right.index || left.ts - right.ts)
     .map(item => item.raw)
@@ -125,14 +145,15 @@ export function albumForMessage(id: any): any[] {
 export function albumParentForMessage(id: any): string {
   const parentId = albumParentOf(id)
   if (!parentId) return ''
-  albums.get(parentId)!.ts = Date.now()
+  const album = getAlbum(parentId)
+  if (!album) return ''
+  touchAlbum(parentId, album)
   return parentId
 }
 
 export function clearAlbumCache() {
   albums.clear()
   childToAlbum.clear()
-  parentByRawId.clear()
 }
 
 export function albumCount(media: any[]): { images: number; videos: number } {

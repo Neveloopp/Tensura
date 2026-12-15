@@ -7,6 +7,7 @@ import { downloadMediaMessage } from '@whiskeysockets/baileys'
 import { albumForMessage, albumParentForMessage } from './album.ts'
 import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
 import { getViewOnce, getViewOnceForMessage } from './viewOnce.ts'
+import { getQuotedMedia, rememberQuotedMedia } from './mediaCache.ts'
 import {
   getContextInfo,
   getMessageText,
@@ -54,6 +55,7 @@ export async function downloadRawMedia(raw: any, sock: any): Promise<Buffer> {
 
 export async function smsg(sock: any, raw: any) {
   rememberAudioSticker(raw)
+  rememberQuotedMedia(raw)
   const message = unwrapMessage(raw?.message)
   const mtype = messageType(message)
   const msg = contentOf(message, mtype)
@@ -126,10 +128,12 @@ export async function smsg(sock: any, raw: any) {
 
   m.quoted = null
   const cachedViewOnceById = getViewOnce(ctx?.stanzaId)
-  if (ctx && (ctx.quotedMessage || cachedViewOnceById)) {
-    let quotedSource = ctx.quotedMessage
-    if ((!quotedSource || !messageType(quotedSource)) && cachedViewOnceById?.message) {
-      quotedSource = cachedViewOnceById.message
+  const cachedMediaById = getQuotedMedia(ctx?.stanzaId, m.chat)
+  const cachedOriginalById = cachedMediaById || cachedViewOnceById
+  if (ctx && (ctx.quotedMessage || cachedOriginalById)) {
+    let quotedSource = cachedOriginalById?.message || ctx?.quotedMessage
+    if ((!quotedSource || !messageType(quotedSource)) && ctx?.quotedMessage) {
+      quotedSource = ctx.quotedMessage
     }
     const quotedMessage = unwrapMessage(quotedSource)
     const quotedType = messageType(quotedMessage)
@@ -141,8 +145,12 @@ export async function smsg(sock: any, raw: any) {
       id: ctx.stanzaId || '',
       participant: normalizeJid(ctx.participant || ''),
     }
-    const quotedSender = normalizeJid(ctx.participant || '')
-    const cachedViewOnce = cachedViewOnceById || getViewOnceForMessage(quotedMessage)
+    const quotedSender = await resolveLidToRealJid(
+      normalizeJid(ctx.participant || ''),
+      sock,
+      m.chat
+    )
+    const cachedViewOnce = cachedOriginalById || getViewOnceForMessage(quotedMessage)
 
     m.quoted = {
       key: quotedKey,

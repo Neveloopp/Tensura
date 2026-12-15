@@ -20,6 +20,7 @@ import { isSilenced } from '../moderation.ts'
 import { smsg } from '../message.ts'
 import { rememberAudioSticker } from '../messageCache.ts'
 import { rememberViewOnce } from '../viewOnce.ts'
+import { rememberQuotedMedia } from '../mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
 import { resolveBaileysVersion } from '../baileys.ts'
@@ -580,12 +581,21 @@ export class SubBotManager {
     })
 
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
-      if (type !== 'notify' || !entry.paired || entry.sock !== sock || entry.stopRequested) return
-      logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
-      rememberAlbums(messages || [])
-      for (const raw of messages || []) {
+      if (!entry.paired || entry.sock !== sock || entry.stopRequested) return
+      const isAppend = type === 'append'
+      if (type !== 'notify' && !isAppend) return
+      const list = messages || []
+      rememberAlbums(list)
+      for (const raw of list) {
         rememberAudioSticker(raw)
         rememberViewOnce(raw)
+        rememberQuotedMedia(raw)
+      }
+      if (!isAppend) {
+        logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
+      }
+      if (type !== 'notify') return
+      for (const raw of list) {
         void (async () => {
           try {
             if (!raw?.message || entry.sock !== sock || entry.stopRequested) return
