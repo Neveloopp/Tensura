@@ -125,9 +125,15 @@ export async function smsg(sock: any, raw: any) {
   m.download = async () => safeDownload(raw, sock)
 
   m.quoted = null
-  if (ctx?.quotedMessage) {
-    const quotedMessage = unwrapMessage(ctx.quotedMessage)
+  const cachedViewOnceById = getViewOnce(ctx?.stanzaId)
+  if (ctx && (ctx.quotedMessage || cachedViewOnceById)) {
+    let quotedSource = ctx.quotedMessage
+    if ((!quotedSource || !messageType(quotedSource)) && cachedViewOnceById?.message) {
+      quotedSource = cachedViewOnceById.message
+    }
+    const quotedMessage = unwrapMessage(quotedSource)
     const quotedType = messageType(quotedMessage)
+    if (!quotedType) return m
     const quotedMsg = contentOf(quotedMessage, quotedType)
     const quotedKey = {
       remoteJid: m.chat,
@@ -136,7 +142,7 @@ export async function smsg(sock: any, raw: any) {
       participant: normalizeJid(ctx.participant || ''),
     }
     const quotedSender = normalizeJid(ctx.participant || '')
-    const cachedViewOnce = getViewOnce(quotedKey.id) || getViewOnceForMessage(quotedMessage)
+    const cachedViewOnce = cachedViewOnceById || getViewOnceForMessage(quotedMessage)
 
     m.quoted = {
       key: quotedKey,
