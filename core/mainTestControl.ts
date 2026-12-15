@@ -351,10 +351,15 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
         const running = bots.filter(bot => bot.status === 'running').length
         const errors = bots.filter(bot => bot.status === 'error' || bot.status === 'exited').length
         const statusCounts: Record<string, number> = {}
+        const errorCounts: Record<string, number> = {}
         for (const assignment of snapshot.assignments || []) {
           if (assignment.nodeId !== node.id) continue
           const key = String(assignment.status || 'unknown')
           statusCounts[key] = (statusCounts[key] || 0) + 1
+          if (assignment.lastError) {
+            const detail = String(assignment.lastError).replace(/\s+/g, ' ').trim().slice(0, 140)
+            errorCounts[detail] = (errorCounts[detail] || 0) + 1
+          }
         }
         const states =
           Object.entries(statusCounts)
@@ -374,6 +379,11 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
           `seen=${node.lastSeenAt || ''}`,
         ]
         if (node.lastError) parts.push(`lastError=${String(node.lastError).slice(0, 180)}`)
+        const lastErrors = Object.entries(errorCounts)
+          .sort(([left], [right]) => left.localeCompare(right))
+          .map(([detail, count]) => `${count}x "${detail}"`)
+          .join(' | ')
+        if (lastErrors) parts.push(`lastErrors=${lastErrors}`)
         return parts.join(' ')
       })
       .join('\n')
