@@ -18,7 +18,8 @@ function accountLine(account: any) {
   const card = account.activeCard ? cardById(account.activeCard) : null
   return [
     `╭─〔 💰 CUENTA 〕`,
-    `│ ➛ Tensura Coins: *${formatCoins(account.coins)}*`,
+    `│ ➛ Cartera: *${formatCoins(account.coins)}* TC`,
+    `│ ➛ Banco: *${formatCoins(account.bank)}* TC`,
     `│ ➛ Nivel: *${progress.level}* (${progress.current}/${progress.needed} XP)`,
     `│ ➛ Racha diaria: *${account.dailyStreak}* día(s)`,
     `│ ➛ Fragmentos: *${formatCoins(account.shards)}*`,

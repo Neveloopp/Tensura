@@ -17,6 +17,7 @@ type AlbumEntry = {
 
 const albums = new Map<string, AlbumEntry>()
 const childToAlbum = new Map<string, string>()
+const parentByRawId = new Map<string, string>()
 
 function keyId(key: any): string {
   const id = String(key?.id || '')
@@ -46,6 +47,8 @@ function cleanup(now: number) {
     for (const childId of album.items.keys()) {
       if (childToAlbum.get(childId) === parentId) childToAlbum.delete(childId)
     }
+    const rawParent = [...parentByRawId.entries()].find(([, value]) => value === parentId)?.[0]
+    if (rawParent) parentByRawId.delete(rawParent)
     albums.delete(parentId)
   }
 
@@ -58,6 +61,8 @@ function cleanup(now: number) {
         if (childToAlbum.get(childId) === oldest) childToAlbum.delete(childId)
       }
     }
+    const rawParent = [...parentByRawId.entries()].find(([, value]) => value === oldest)?.[0]
+    if (rawParent) parentByRawId.delete(rawParent)
     albums.delete(oldest)
   }
 }
@@ -69,8 +74,10 @@ export function rememberAlbums(messages: any[]) {
     if (!isAlbumAssociation(association)) continue
 
     const parentId = keyId(association.parentMessageKey)
+    const parentRawId = String(association.parentMessageKey?.id || '')
     const childId = String(raw?.key?.id || '')
     if (!parentId || !childId) continue
+    if (parentRawId) parentByRawId.set(parentRawId, parentId)
 
     let album = albums.get(parentId)
     if (!album) {
@@ -94,15 +101,21 @@ export function rememberAlbums(messages: any[]) {
   cleanup(now)
 }
 
-export function albumForMessage(id: any): any[] {
+function albumParentOf(id: any): string {
   const childId = String(id || '')
-  const parentId = childToAlbum.get(childId)
+  if (!childId) return ''
+  const mapped = childToAlbum.get(childId)
+  if (mapped && albums.has(mapped)) return mapped
+  const direct = parentByRawId.get(childId)
+  if (direct && albums.has(direct)) return direct
+  return albums.has(childId) ? childId : ''
+}
+
+export function albumForMessage(id: any): any[] {
+  const parentId = albumParentOf(id)
   if (!parentId) return []
   const album = albums.get(parentId)
-  if (!album) {
-    childToAlbum.delete(childId)
-    return []
-  }
+  if (!album) return []
   album.ts = Date.now()
   return [...album.items.values()]
     .sort((left, right) => left.index - right.index || left.ts - right.ts)
@@ -110,21 +123,16 @@ export function albumForMessage(id: any): any[] {
 }
 
 export function albumParentForMessage(id: any): string {
-  const childId = String(id || '')
-  const parentId = childToAlbum.get(childId) || ''
+  const parentId = albumParentOf(id)
   if (!parentId) return ''
-  const album = albums.get(parentId)
-  if (!album) {
-    childToAlbum.delete(childId)
-    return ''
-  }
-  album.ts = Date.now()
+  albums.get(parentId)!.ts = Date.now()
   return parentId
 }
 
 export function clearAlbumCache() {
   albums.clear()
   childToAlbum.clear()
+  parentByRawId.clear()
 }
 
 export function albumCount(media: any[]): { images: number; videos: number } {

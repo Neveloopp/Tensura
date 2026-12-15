@@ -10,6 +10,7 @@ export default {
   category: 'owner',
   description: 'Recupera y reenvía una imagen, video, audio, documento o sticker citado.',
   usage: '',
+  isOwner: true,
   example: ['#ver (respondiendo a un mensaje de una sola vista)'],
   async run({ sock, m }: any) {
     const quoted = m.quoted

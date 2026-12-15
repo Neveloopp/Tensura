@@ -7,6 +7,7 @@ type MemberActivity = {
   count: number
   first: number
   last: number
+  timestamps?: number[]
 }
 
 type ChatActivity = {
@@ -82,6 +83,9 @@ export function recordGroupMessage(chatJid: string, senderJid: string, name = ''
     })
   member.count += 1
   member.last = timestamp
+  member.timestamps = Array.isArray(member.timestamps) ? member.timestamps : []
+  member.timestamps.push(timestamp)
+  if (member.timestamps.length > 300) member.timestamps = member.timestamps.slice(-300)
   if (name) member.name = String(name).slice(0, 80)
   scheduleSave()
 }

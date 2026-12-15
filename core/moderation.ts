@@ -162,10 +162,45 @@ export function formatSilence(ms: number): string {
 }
 
 export function parseDuration(value: string): number {
-  const match = /^(\d{1,5})\s*(s|m|h|d)$/i.exec(String(value || '').trim())
-  if (!match) return 0
-  const amount = Number(match[1])
-  const unit = match[2].toLowerCase()
-  const factor = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[unit] || 0
-  return amount * factor
+  const clean = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/,/g, '.')
+  if (!clean) return 0
+
+  if (/^\d{1,5}$/.test(clean)) {
+    return Number(clean) * 60_000
+  }
+
+  const units: Record<string, number> = {
+    s: 1000,
+    seg: 1000,
+    segundo: 1000,
+    segundos: 1000,
+    m: 60_000,
+    min: 60_000,
+    minuto: 60_000,
+    minutos: 60_000,
+    h: 3_600_000,
+    hr: 3_600_000,
+    hora: 3_600_000,
+    horas: 3_600_000,
+    d: 86_400_000,
+    dia: 86_400_000,
+    días: 86_400_000,
+    dias: 86_400_000,
+  }
+
+  let total = 0
+  let matched = false
+  const parts = clean.matchAll(/(\d{1,5})\s*(segundos?|seg|minutos?|min|horas?|hr|d[ií]as?|d|s|m|h)?/g)
+  for (const part of parts) {
+    const amount = Number(part[1])
+    const unit = (part[2] || 'm').replace('í', 'i')
+    const factor = units[unit]
+    if (!amount || !factor) continue
+    total += amount * factor
+    matched = true
+  }
+  return matched ? total : 0
 }

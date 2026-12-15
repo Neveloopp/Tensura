@@ -1,4 +1,5 @@
 import { addCoins, setAccountName } from './economy.ts'
+import { recordUnoGame } from './unoStats.ts'
 import { jidNumber, normalizeJid } from './utils.ts'
 
 type Color = 'rojo' | 'amarillo' | 'verde' | 'azul'
@@ -323,6 +324,7 @@ function advance(game: Game, steps = 1) {
 
 function winnerText(game: Game, player: Player): string {
   setAccountName(player.jid, player.name)
+  recordUnoGame(game.chat, game.players.map(item => ({ jid: item.jid, name: item.name })), player.jid)
   const reward = addCoins(player.jid, REWARD, 'UNO')
   return [
     `🏆 ¡${mention(player)} ganó la partida de UNO!`,

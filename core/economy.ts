@@ -8,6 +8,7 @@ export type Account = {
   id: string
   name: string
   coins: number
+  bank: number
   xp: number
   level: number
   dailyStreak: number
@@ -67,6 +68,7 @@ function newAccount(id: string): Account {
     id,
     name: '',
     coins: 0,
+    bank: 0,
     xp: 0,
     level: 1,
     dailyStreak: 0,
@@ -89,6 +91,7 @@ function normalizeAccount(value: any, id: string): Account {
   account.id = id
   account.name = String(account.name || '')
   account.coins = Math.max(0, Math.floor(Number(account.coins) || 0))
+  account.bank = Math.max(0, Math.floor(Number(account.bank) || 0))
   account.xp = Math.max(0, Math.floor(Number(account.xp) || 0))
   account.level = Math.max(1, Math.floor(Number(account.level) || 1))
   account.dailyStreak = Math.max(0, Math.floor(Number(account.dailyStreak) || 0))
@@ -274,6 +277,56 @@ export function topAccounts(limit = 10) {
   return allAccounts()
     .filter(account => account.coins > 0)
     .sort((left, right) => right.coins - left.coins || right.xp - left.xp)
+    .slice(0, max)
+}
+
+export function depositCoins(jid: string, amount: number) {
+  const value = Math.floor(Number(amount) || 0)
+  if (!Number.isFinite(value) || value <= 0) {
+    return { ok: false as const, error: 'La cantidad debe ser un número entero mayor que cero.' }
+  }
+  return mutateAccount(jid, account => {
+    if (account.coins < value) {
+      return {
+        ok: false as const,
+        error: `No tienes suficientes monedas. Cartera: ${account.coins}.`,
+        account,
+      }
+    }
+    account.coins -= value
+    account.bank += value
+    return { ok: true as const, amount: value, account }
+  })
+}
+
+export function withdrawCoins(jid: string, amount: number) {
+  const value = Math.floor(Number(amount) || 0)
+  if (!Number.isFinite(value) || value <= 0) {
+    return { ok: false as const, error: 'La cantidad debe ser un número entero mayor que cero.' }
+  }
+  return mutateAccount(jid, account => {
+    if (account.bank < value) {
+      return {
+        ok: false as const,
+        error: `No tienes suficientes monedas en el banco. Banco: ${account.bank}.`,
+        account,
+      }
+    }
+    account.bank -= value
+    account.coins += value
+    return { ok: true as const, amount: value, account }
+  })
+}
+
+export function totalWealth(account: Account): number {
+  return Math.max(0, account.coins) + Math.max(0, account.bank)
+}
+
+export function topWealth(limit = 10) {
+  const max = Math.max(1, Math.min(25, Math.floor(Number(limit) || 10)))
+  return allAccounts()
+    .filter(account => totalWealth(account) > 0)
+    .sort((left, right) => totalWealth(right) - totalWealth(left) || right.xp - left.xp)
     .slice(0, max)
 }
 
