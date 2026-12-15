@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import { execFile } from 'child_process'
+import { fileURLToPath } from 'url'
 import { promisify } from 'util'
 import {
   MEDIA_HKDF_KEY_MAPPING,
@@ -22,10 +23,33 @@ const STICKER_PACK_HKDF = 'Sticker Pack'
 const STICKER_PACK_THUMBNAIL_HKDF = 'Sticker Pack Thumbnail'
 const MAX_STICKERS = 60
 const MAX_STICKER_BYTES = 1024 * 1024
-const TRAY_ICON_SIZE = 96
 const THUMBNAIL_SIZE = 252
 
 let mediaMappingsReady = false
+let baileysStickerPackPatchChecked = false
+
+function assertBaileysStickerPackPatch() {
+  if (baileysStickerPackPatchChecked) return
+  const filePath = fileURLToPath(
+    new URL(
+      '../node_modules/@whiskeysockets/baileys/lib/Socket/messages-send.js',
+      import.meta.url
+    )
+  )
+  let source = ''
+  try {
+    source = fs.readFileSync(filePath, 'utf8')
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') return
+    throw error
+  }
+  if (!source.includes("return 'sticker_pack'")) {
+    throw new Error(
+      'Baileys no tiene aplicado el parche sticker_pack; ejecuta npm run postinstall o inicia con npm start.'
+    )
+  }
+  baileysStickerPackPatchChecked = true
+}
 
 export function ensureStickerPackMediaMappings() {
   if (mediaMappingsReady) return
@@ -263,7 +287,6 @@ export type StickerPackInput = {
   emojis?: string[]
   accessibilityLabel?: string
   cover?: Buffer
-  trayIcon?: Buffer
   thumbnail?: Buffer
 }
 
@@ -294,7 +317,7 @@ export async function buildStickerPackMessage(
   if (!publisher) throw new Error('El pack necesita un autor.')
 
   const packId = input.packId || generateMessageIDV2()
-  const trayIconFileName = `${packId}.png`
+  const trayIconFileName = `${packId}.webp`
   const stickerEntries: ZipEntry[] = []
   const seen = new Set<string>()
   const stickerMetadata: proto.Message.StickerPackMessage.ISticker[] = []
@@ -324,13 +347,10 @@ export async function buildStickerPackMessage(
   }
 
   const cover = input.cover || stickers[0]
-  const trayIcon =
-    input.trayIcon ||
-    (await renderImageAsset(cover, {
-      ext: '.png',
-      size: TRAY_ICON_SIZE,
-      background: '0x00000000',
-    }))
+  if (!isWebPBuffer(cover)) {
+    throw new Error('La portada del pack debe ser un WebP válido.')
+  }
+  const trayIcon = cover
   const thumbnail =
     input.thumbnail ||
     (await renderImageAsset(cover, {
@@ -409,6 +429,7 @@ export async function sendStickerPack(
   if (typeof sock?.relayMessage !== 'function') {
     throw new Error('El socket no puede retransmitir el sticker pack.')
   }
+  assertBaileysStickerPackPatch()
   const stickerPackMessage = await buildStickerPackMessage(
     input,
     sock.waUploadToServer.bind(sock),

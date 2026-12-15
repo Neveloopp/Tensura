@@ -33,6 +33,7 @@ import { rememberViewOnce } from './core/viewOnce.ts'
 import { rememberQuotedMedia } from './core/mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from './core/incoming.ts'
 import { handleAfkMessage } from './core/afk.ts'
+import { trackOutgoingMessages } from './core/outgoingTracker.ts'
 import { recordGroupMessage } from './core/groupActivity.ts'
 import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
@@ -271,7 +272,7 @@ async function startBot() {
       version,
       logger,
       printQRInTerminal: false,
-      browser: Browsers.ubuntu('Chrome'),
+      browser: Browsers.android('Chrome'),
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -283,6 +284,7 @@ async function startBot() {
     } as any)
 
     ;(global as any).sock = sock
+    trackOutgoingMessages(sock)
     patchAudioStickerProtocol()
 
     sock.ev.on('creds.update', saveCreds)
@@ -551,12 +553,18 @@ async function startBot() {
         rememberViewOnce(raw)
         rememberQuotedMedia(raw)
         if (isAppend) {
-          if (raw?.key?.fromMe) continue
           const chat = normalizeJid(raw?.key?.remoteJid)
-          if (!chat || chat === 'status@broadcast' || chat.endsWith('@g.us')) continue
           const stamp =
             Number((raw?.messageTimestamp as any)?.toNumber?.() ?? raw?.messageTimestamp ?? 0) * 1000
-          if (!stamp || Date.now() - stamp > 15 * 60_000) continue
+          const fresh = Boolean(stamp) && Date.now() - stamp <= 15 * 60_000
+          if (raw?.key?.fromMe) {
+            if (chat && chat !== 'status@broadcast' && fresh) {
+              void handleAfkMessage(sock, raw)
+            }
+            continue
+          }
+          if (!chat || chat === 'status@broadcast' || chat.endsWith('@g.us')) continue
+          if (!fresh) continue
           appendCandidates += 1
         }
 

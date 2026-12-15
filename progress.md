@@ -93,3 +93,21 @@ Actualizado: 2026-12-15
 - `tensura:test inject` permite probar AFK y comandos sin esperar mensajes externos; `wrapSock` captura respuestas y reintenta sin cita cuando el ID es sintético.
 - `.bots` refleja solo el manager local (`Conectados: 0`); los 16 subbots activos están en nodos externos y se verifican con `tensura:test nodes`.
 - `nodes` ahora informa capacidad (`maxBots`), working/bots, estados de asignaciones, score y resumen de `lastError`, sin exponer tokens.
+
+## Etapa 9 — Medios citados persistentes, pack real, AFK y Android (2026-12-15)
+- [x] Persistir la caché de multimedia citada en `database/media-cache.json` (`core/mediaCache.ts`): TTL 24 h, límite 3000, serialización de Buffers/protobuf, exclusión de thumbnails/contexto, recarga por firma de archivo y mezcla entre procesos main/subbots.
+- [x] Añadir `core/mediaRecovery.ts`: combinación con caché, `ensureMediaUrl`, solicitud de recarga acotada por `messages.media-update` con `encryptMediaRetryRequest`/`decryptMediaRetryData`, intento alterno de `fromMe` en chats privados y fallback a `updateMediaMessage`.
+- [x] Corregir `core/message.ts`: `safeDownload` ahora pasa `mediaDownloadContext` como 4.º argumento, recupera ubicación antes de descargar y fuerza retry si falla la URL; `smsg` deriva `fromMe`, participante y remitente citado desde la clave cacheada, `contextInfo` y aliases del bot.
+- [x] Corregir el pack de stickers: tray icon con el WebP de portada (`<packId>.webp`), validación de portada WebP, parche idempotente `scripts/patch-baileys.mjs` para `getMediaType` (`sticker_pack`), ejecutado en `postinstall`, `start`, `dev` y `ms:subbot-worker`, y verificación defensiva antes de enviar.
+- [x] Corregir AFK: `core/outgoingTracker.ts` rastrea envíos propios del socket (incluido orden `nextTick` de append), los `append` propios recientes de main/subbots se enrutan solo a AFK, respuestas del bot no limpian AFK, mensajes propios del teléfono sí, fallback de participante citado vía `contextInfo` y chat en privados, y logging acotado del `catch`.
+- [x] Persistencia AFK multiproceso en `core/afk.ts`: recarga por firma de archivo, relectura antes de escribir, aliases PN/LID persistentes, búsqueda/limpieza por identidades y `cmds/otros/afk.ts` usando `sock` para resolver aliases.
+- [x] Cambiar conexión principal y subbots por defecto a `Browsers.android('Chrome')`, manteniendo overrides de `SUBBOT_BROWSER` (`ubuntu`/`desktop`, `macos`, `windows`, `baileys`).
+- [x] Pasar typecheck backend (`tsc -p tsconfig.tensura.json --noEmit`), `git diff --check`, pruebas locales existentes (`test.ts`, `sticker-pack.test.ts`, `sticker-assets-test.ts`, `main-test-control.test.ts`, `subbot-manager.test.ts`) y nueva regresión `regression-fixes.test.ts` (caché persistente entre procesos, retry de media y fallback `fromMe`, tracker, AFK aliases/recarga/contexto, parche WebP).
+- [ ] Commit, push, despliegue en `amateus`, `tg1`/`tg2` y pruebas reales en `120363431175089392@g.us`.
+
+## Hallazgos etapa 9
+- Baileys rc14 no reconoce `stickerPackMessage` en `getMediaType`; los atributos `mediatype` de los nodos `<enc>` y el tipo exterior quedan mal, por lo que el pack se reportaba enviado pero no aparecía. El parche idempotente queda en `scripts/patch-baileys.mjs`.
+- PR #1561 usa finalmente `<packId>.webp` como tray icon con el cover WebP y confirma `/mms/sticker-pack` y `/mms/thumbnail-sticker-pack`; el thumbnail del pack conserva JPEG 252x252.
+- `downloadMediaMessage` requiere `ctx` como 4.º argumento y llama `ctx.reuploadRequest(message)` con el mensaje completo; el fallback antiguo de `safeDownload` no recuperaba ubicaciones ni forzaba retry tras 404/410.
+- El `append` de envíos propios se programa en `process.nextTick` antes de que resuelva la promesa de `sendMessage`; el tracker espera envíos pendientes para reconocerlos sin confundir mensajes del teléfono.
+- `Browsers.android('Chrome')` en rc14 produce `['Chrome', 'Android', '']` y activa `Platform.ANDROID`; el valor por defecto de subbots se mantiene configurable con `SUBBOT_BROWSER`.

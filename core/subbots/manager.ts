@@ -15,6 +15,7 @@ import groupEvents from '../../cmds/events.ts'
 import { patchAudioStickerProtocol } from '../audioSticker.ts'
 import { rememberAlbums } from '../album.ts'
 import { handleAfkMessage } from '../afk.ts'
+import { trackOutgoingMessages } from '../outgoingTracker.ts'
 import { recordGroupMessage } from '../groupActivity.ts'
 import { isSilenced } from '../moderation.ts'
 import { smsg } from '../message.ts'
@@ -43,11 +44,11 @@ const CONFLICT_SETTLE_MS = 60_000
 const MAX_CONFLICT_RECONNECTS = 8
 function subBotBrowser() {
   const value = String(process.env.SUBBOT_BROWSER || '').trim().toLowerCase()
-  if (value === 'android') return Browsers.android('Chrome')
+  if (value === 'ubuntu' || value === 'desktop') return Browsers.ubuntu('Chrome')
   if (value === 'macos') return Browsers.macOS('Chrome')
   if (value === 'windows') return Browsers.windows('Chrome')
   if (value === 'baileys') return Browsers.baileys('Chrome')
-  return Browsers.ubuntu('Chrome')
+  return Browsers.android('Chrome')
 }
 
 const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
@@ -639,10 +640,21 @@ export class SubBotManager {
         rememberViewOnce(raw)
         rememberQuotedMedia(raw)
       }
-      if (!isAppend) {
-        logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
+      if (isAppend) {
+        for (const raw of list) {
+          if (!raw?.key?.fromMe || !raw?.message) continue
+          const chat = normalizeJid(raw?.key?.remoteJid)
+          if (!chat || chat === 'status@broadcast') continue
+          const stamp =
+            Number((raw?.messageTimestamp as any)?.toNumber?.() ?? raw?.messageTimestamp ?? 0) *
+            1000
+          if (!stamp || Date.now() - stamp > 15 * 60_000) continue
+          void handleAfkMessage(sock, raw).catch(() => null)
+        }
+        return
       }
       if (type !== 'notify') return
+      logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
       for (const raw of list) {
         void (async () => {
           try {
@@ -760,6 +772,7 @@ export class SubBotManager {
         getMessage: async () => undefined,
       })
       entry.sock = sock
+      trackOutgoingMessages(sock)
       sock.ev.on('creds.update', saveCreds)
       this.bindEvents(entry, sock)
       this.scheduleCode(entry, sock, Boolean(state.creds.registered))

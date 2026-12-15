@@ -5,15 +5,16 @@
   "main": "index.ts",
   "type": "module",
   "scripts": {
-    "start": "node --import tsx index.ts",
-    "dev": "node --watch --import tsx index.ts",
+    "postinstall": "node scripts/patch-baileys.mjs",
+    "start": "node scripts/patch-baileys.mjs && node --import tsx index.ts",
+    "dev": "node scripts/patch-baileys.mjs && node --watch --import tsx index.ts",
     "build": "node node_modules/typescript/bin/tsc --noEmit",
     "check": "node node_modules/typescript/bin/tsc --noEmit",
     "bench": "node --import tsx scripts/benchmark.ts",
     "bench:load": "node --import tsx scripts/loadtime.ts",
     "ms:controller": "node --import tsx server/multiserver/controller.ts",
     "ms:agent": "node --import tsx server/multiserver/remote-agent/agent.ts",
-    "ms:subbot-worker": "node --import tsx server/multiserver/subbot-worker.ts"
+    "ms:subbot-worker": "node scripts/patch-baileys.mjs && node --import tsx server/multiserver/subbot-worker.ts"
   },
   "keywords": [
     "whatsapp-bot",

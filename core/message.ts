@@ -9,8 +9,17 @@ import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
 import { getViewOnce, getViewOnceForMessage } from './viewOnce.ts'
 import { getQuotedMedia, rememberQuotedMedia } from './mediaCache.ts'
 import {
+  ensureMediaUrl,
+  hasDownloadLocation,
+  mediaDownloadContext,
+  mergeCachedMedia,
+  recoverMediaLocation,
+} from './mediaRecovery.ts'
+import {
+  botIdentityJids,
   getContextInfo,
   getMessageText,
+  jidsMatch,
   messageType,
   normalizeJid,
   resolveLidToRealJid,
@@ -38,13 +47,13 @@ function contentOf(message: any, type: string) {
 }
 
 async function safeDownload(raw: any, sock: any): Promise<Buffer> {
-  const options = { logger: sock?.logger, reuploadRequest: sock?.updateMediaMessage }
   const attempt = async () => {
-    try {
-      return await downloadMediaMessage(raw, 'buffer', {}, options)
-    } catch {
-      return await downloadMediaMessage(raw, 'buffer', {})
+    mergeCachedMedia(raw)
+    if (!hasDownloadLocation(raw)) {
+      await recoverMediaLocation(raw, sock)
     }
+    ensureMediaUrl(raw)
+    return await downloadMediaMessage(raw, 'buffer', {}, mediaDownloadContext(sock, raw))
   }
   return withDeadline(attempt(), 'La descarga del archivo multimedia tardó demasiado.')
 }
@@ -139,17 +148,31 @@ export async function smsg(sock: any, raw: any) {
     const quotedType = messageType(quotedMessage)
     if (!quotedType) return m
     const quotedMsg = contentOf(quotedMessage, quotedType)
-    const quotedKey = {
-      remoteJid: m.chat,
-      fromMe: false,
-      id: ctx.stanzaId || '',
-      participant: normalizeJid(ctx.participant || ''),
+    const cachedRawKey = cachedOriginalById?.key || {}
+    const contextParticipant = normalizeJid(ctx.participant || '')
+    const cachedParticipant = normalizeJid(cachedRawKey.participant || '')
+    const quotedParticipant = contextParticipant || cachedParticipant
+    const ownIds = botIdentityJids(sock)
+    const ownId =
+      ownIds.find((id: string) => id.endsWith('@s.whatsapp.net')) ||
+      normalizeJid(sock?.user?.id || '') ||
+      ownIds[0] ||
+      ''
+    let quotedFromMe = cachedOriginalById ? Boolean(cachedRawKey.fromMe) : false
+    if (!cachedOriginalById && quotedParticipant) {
+      quotedFromMe = ownIds.some((id: string) => jidsMatch(id, quotedParticipant))
     }
-    const quotedSender = await resolveLidToRealJid(
-      normalizeJid(ctx.participant || ''),
-      sock,
-      m.chat
-    )
+    let quotedSenderSeed = quotedParticipant
+    if (!quotedSenderSeed && !m.isGroup && cachedOriginalById) {
+      quotedSenderSeed = cachedRawKey.fromMe ? ownId : m.chat
+    }
+    const quotedKey: any = {
+      remoteJid: m.chat,
+      fromMe: quotedFromMe,
+      id: ctx.stanzaId || String(cachedRawKey.id || ''),
+      participant: quotedParticipant,
+    }
+    const quotedSender = await resolveLidToRealJid(quotedSenderSeed, sock, m.chat)
     const cachedViewOnce = cachedOriginalById || getViewOnceForMessage(quotedMessage)
 
     m.quoted = {
