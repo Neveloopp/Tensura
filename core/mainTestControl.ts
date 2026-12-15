@@ -1,4 +1,6 @@
 import crypto from 'crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import readline from 'node:readline'
 import botConfig from '../settings.ts'
 import handler from '../handler.ts'
@@ -25,6 +27,7 @@ export const MAIN_TEST_GROUP = normalizeJid(
 const SYNTHETIC_ID_PREFIX = 'TENSURA-TEST-'
 const RECENT_LIMIT = 80
 const MAX_TEXT_LENGTH = 4000
+const CONTROL_LOG = path.resolve('database', 'logs', 'main-test-control.log')
 
 type TestAction = {
   action: string
@@ -89,6 +92,16 @@ function parseFlags(value: string): TestFlags {
   }
 
   return { from, quote, text: rest.slice(0, MAX_TEXT_LENGTH).trim() }
+}
+
+function writeControlLog(status: string, input: string, output: string) {
+  try {
+    fs.mkdirSync(path.dirname(CONTROL_LOG), { recursive: true })
+    const safeInput = String(input || '').trim().slice(0, 1000)
+    const safeOutput = String(output || '').trim().slice(0, 12000)
+    const block = `[${new Date().toISOString()}] ${status} ${safeInput}\n${safeOutput}\n---\n`
+    fs.appendFileSync(CONTROL_LOG, block, 'utf8')
+  } catch {}
 }
 
 function ownerJid(): string {
@@ -360,12 +373,16 @@ export function startMainTestConsole(): void {
       .then(output => {
         if (!output) return
         console.log(`[test-control] ${output}`)
+        writeControlLog('OK', line, output)
       })
       .catch(error => {
-        console.log(`[test-control] error: ${String(error?.message || error)}`)
+        const detail = String(error?.message || error)
+        console.log(`[test-control] error: ${detail}`)
+        writeControlLog('ERROR', line, detail)
       })
   })
   console.log(
     `[test-control] consola lista (${MAIN_TEST_PREFIX} help) · grupo=${MAIN_TEST_GROUP}`
   )
+  writeControlLog('READY', '', `grupo=${MAIN_TEST_GROUP}`)
 }
