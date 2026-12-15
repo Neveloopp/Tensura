@@ -218,13 +218,32 @@ function buildInjectedRaw(
   return raw
 }
 
-function wrapSock(sock: any): any {
+function sentSummary(content: any): string {
+  const parts: string[] = []
+  if (typeof content?.text === 'string') {
+    const text = content.text.replace(/\s+/g, ' ').trim()
+    parts.push(`text="${text.length > 300 ? `${text.slice(0, 300)}...` : text}"`)
+  }
+  for (const kind of ['sticker', 'image', 'video', 'audio', 'document']) {
+    if (content?.[kind]) parts.push(kind)
+  }
+  if (!parts.length) parts.push(`keys=${Object.keys(content || {}).join(',') || 'none'}`)
+  return parts.join(' ')
+}
+
+function wrapSock(sock: any, outgoing: string[] = []): any {
   return new Proxy(sock, {
     get(target, prop) {
       if (prop === 'sendMessage') {
         return async (jid: string, content: any, options: any = {}) => {
+          const record = (sent: any, fallback = false) => {
+            const id = String(sent?.key?.id || '')
+            const summary = sentSummary(content)
+            outgoing.push(`${id ? `id=${id} ` : ''}${summary}${fallback ? ' fallback=sin-cita' : ''}`)
+            return sent
+          }
           try {
-            return await target.sendMessage(jid, content, options)
+            return record(await target.sendMessage(jid, content, options))
           } catch (error: any) {
             const quotedId = String(options?.quoted?.key?.id || '')
             if (!quotedId.startsWith(SYNTHETIC_ID_PREFIX)) throw error
@@ -232,7 +251,7 @@ function wrapSock(sock: any): any {
             if (!/replied|not found|quote|invalid/i.test(detail)) throw error
             const next = { ...(options || {}) }
             delete next.quoted
-            return target.sendMessage(jid, content, next)
+            return record(await target.sendMessage(jid, content, next), true)
           }
         }
       }
@@ -335,7 +354,8 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
     const flags = parseFlags(value)
     if (!flags.text) throw new Error('Falta el texto a inyectar.')
     const sock = ensureConnected()
-    const safeSock = wrapSock(sock)
+    const outgoing: string[] = []
+    const safeSock = wrapSock(sock, outgoing)
     const raw = buildInjectedRaw(sock, flags.text, { from: flags.from, quote: flags.quote })
     rememberMainGroup(MAIN_TEST_GROUP)
     rememberAlbums([raw])
@@ -356,7 +376,9 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
       `from=${raw.key.participant}`,
       `quote=${flags.quote || ''}`,
       `processed=${processed ? 'yes' : 'no'}`,
-    ].join(' ')
+      `replies=${outgoing.length}`,
+      ...outgoing.slice(-5).map(item => `reply: ${item}`),
+    ].join('\n')
   }
 
   return `Acción desconocida: ${action}\n${helpText()}`
