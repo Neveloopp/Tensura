@@ -6,7 +6,7 @@
 import { downloadMediaMessage } from '@whiskeysockets/baileys'
 import { albumForMessage, albumParentForMessage } from './album.ts'
 import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
-import { getViewOnce } from './viewOnce.ts'
+import { getViewOnce, getViewOnceForMessage } from './viewOnce.ts'
 import {
   getContextInfo,
   getMessageText,
@@ -136,7 +136,7 @@ export async function smsg(sock: any, raw: any) {
       participant: normalizeJid(ctx.participant || ''),
     }
     const quotedSender = normalizeJid(ctx.participant || '')
-    const cachedViewOnce = getViewOnce(quotedKey.id)
+    const cachedViewOnce = getViewOnce(quotedKey.id) || getViewOnceForMessage(quotedMessage)
 
     m.quoted = {
       key: quotedKey,

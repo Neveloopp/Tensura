@@ -2,14 +2,16 @@
  * Recupera y reenvía multimedia citado, incluido el de una sola vista.
  * El wrapper original se guarda en core/viewOnce.ts al recibir el mensaje.
  */
+import { downloadRawMedia } from '../../core/message.ts'
+import { messageType, unwrapMessage } from '../../core/utils.ts'
+
 export default {
   command: ['ver', 'viewonce', 'vv', 'vo'],
   category: 'owner',
   description: 'Recupera y reenvía una imagen, video, audio, documento o sticker citado.',
   usage: '',
   example: ['#ver (respondiendo a un mensaje de una sola vista)'],
-  isOwner: true,
-  async run({ m }: any) {
+  async run({ sock, m }: any) {
     const quoted = m.quoted
     if (!quoted) {
       return m.reply(
@@ -17,13 +19,19 @@ export default {
       )
     }
 
-    const message = quoted.msg || {}
+    const inner = unwrapMessage(quoted.message)
+    const mtype = String(quoted.mtype || messageType(inner) || '')
+    const message = quoted.msg || (mtype ? inner?.[mtype] : null) || {}
     const mimetype = String(message.mimetype || '')
-    const isImage = Boolean(quoted.isImage || /^image\//i.test(mimetype))
-    const isVideo = Boolean(quoted.isVideo || quoted.isGif || /^video\//i.test(mimetype))
-    const isAudio = Boolean(quoted.isAudio || /^audio\//i.test(mimetype))
-    const isSticker = Boolean(quoted.isSticker)
-    const isDocument = Boolean(quoted.isDocument || /^(application|text)\//i.test(mimetype))
+    const isImage = mtype === 'imageMessage' || Boolean(quoted.isImage || /^image\//i.test(mimetype))
+    const isVideo =
+      mtype === 'videoMessage' ||
+      Boolean(quoted.isVideo || quoted.isGif || /^video\//i.test(mimetype))
+    const isAudio = mtype === 'audioMessage' || Boolean(quoted.isAudio || /^audio\//i.test(mimetype))
+    const isSticker = mtype === 'stickerMessage' || Boolean(quoted.isSticker)
+    const isDocument = Boolean(
+      quoted.isDocument || mtype === 'documentMessage' || /^(application|text)\//i.test(mimetype)
+    )
 
     if (!isImage && !isVideo && !isAudio && !isSticker && !isDocument) {
       return m.reply(
@@ -31,10 +39,45 @@ export default {
       )
     }
 
-    try {
-      const buffer = await quoted.download()
-      if (!buffer?.length) throw new Error('El archivo citado está vacío.')
+    let buffer: Buffer | null = null
+    let lastError: any = null
+    const candidates = [
+      quoted.raw,
+      {
+        key: quoted.key,
+        message: quoted.message,
+      },
+    ].filter(Boolean)
 
+    for (const raw of candidates) {
+      try {
+        const data = await downloadRawMedia(raw, sock)
+        if (data?.length) {
+          buffer = data
+          break
+        }
+      } catch (error: any) {
+        lastError = error
+      }
+    }
+
+    if (!buffer) {
+      try {
+        buffer = await quoted.download()
+      } catch (error: any) {
+        lastError = error
+      }
+    }
+
+    if (!buffer?.length) {
+      return m.reply(
+        `(x_x) No pude recuperar el archivo citado: ${
+          lastError?.message || 'el archivo está vacío o ya no está disponible'
+        }`
+      )
+    }
+
+    try {
       if (isImage) return m.send({ image: buffer })
       if (isVideo) {
         return m.send({
@@ -59,7 +102,7 @@ export default {
       })
     } catch (error: any) {
       return m.reply(
-        `(x_x) No pude recuperar el archivo citado: ${error?.message || 'error desconocido'}`
+        `(x_x) No pude reenviar el archivo citado: ${error?.message || 'error desconocido'}`
       )
     }
   },
