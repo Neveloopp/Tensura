@@ -5,10 +5,39 @@ import fs from 'fs'
 import botConfig from '../../settings.ts'
 import { createStickerBuffer, probeDuration } from '../../core/exif.ts'
 import { sendAudioSticker } from '../../core/audioSticker.ts'
+import { downloadRawMedia } from '../../core/message.ts'
 import { createProgress } from '../../core/progress.ts'
 import { getStickerMeta } from '../../core/system/database.ts'
-import { extensionFromMime, removeFile, tempFile } from '../../core/utils.ts'
+import {
+  extensionFromMime,
+  messageType,
+  removeFile,
+  tempFile,
+  unwrapMessage,
+} from '../../core/utils.ts'
 
+type StickerSource = {
+  raw: any
+  msg: any
+  mimetype: string
+  isVideo: boolean
+  download: () => Promise<Buffer>
+}
+
+const albumLocks = new Map<string, number>()
+const ALBUM_LOCK_MS = 60_000
+
+function claimAlbum(parentId: string): boolean {
+  const now = Date.now()
+  for (const [id, until] of albumLocks) {
+    if (until <= now) albumLocks.delete(id)
+  }
+  if (!parentId) return true
+  const until = albumLocks.get(parentId) || 0
+  if (until > now) return false
+  albumLocks.set(parentId, now + ALBUM_LOCK_MS)
+  return true
+}
 
 function shortError(error: any) {
   const raw = String(error?.message || 'error desconocido')
@@ -25,6 +54,25 @@ function shortError(error: any) {
   return (useful.length ? useful : lines).slice(-3).join(' | ').slice(0, 400) || raw.slice(0, 400)
 }
 
+function buildSource(raw: any, sock: any): StickerSource | null {
+  if (!raw?.message) return null
+  const message = unwrapMessage(raw.message)
+  const type = messageType(message)
+  const msg = type ? message?.[type] : null
+  const mimetype = String(msg?.mimetype || '')
+  const isVideo = type === 'videoMessage' || /^video\//i.test(mimetype)
+  const isImage = type === 'imageMessage' || /^image\//i.test(mimetype)
+  if (!isImage && !isVideo) return null
+
+  return {
+    raw,
+    msg,
+    mimetype,
+    isVideo,
+    download: () => downloadRawMedia(raw, sock),
+  }
+}
+
 export default {
   command: ['sticker', 's', 'stiker'],
   category: 'sticker',
@@ -33,120 +81,165 @@ export default {
   example: ['#s (respondiendo a una imagen/video)', '#s -aud (respondiendo a un video)'],
   async run({ sock, m, args, text }: any) {
     const quoted = m.quoted
-    const direct = ['imageMessage', 'videoMessage', 'documentMessage'].includes(m.mtype) ? m : null
-    const source = quoted || direct
+    const withAudio = /(?:^|\s)-aud(?:\s|$)/i.test(`${text || ''} ${m.text || ''} ${args.join(' ')}`)
 
-    if (!source) {
-      return m.reply('(>_<) Envía una imagen o video con el comando, o responde a uno.')
-    }
+    if (!quoted && m.albumParentId && !claimAlbum(m.albumParentId)) return
 
     const replyTarget = quoted
       ? { key: quoted.key, message: quoted.message, participant: quoted.key?.participant }
       : { key: m.raw?.key || m.key, message: m.message, participant: m.key?.participant }
 
-    const message = quoted?.msg || m.msg
-    const mimetype = String(message?.mimetype || '')
-    const isVideo = quoted
-      ? Boolean(quoted.isVideo || quoted.isGif)
-      : m.mtype === 'videoMessage' || /video/i.test(mimetype)
+    const albumMessages = quoted?.album?.length
+      ? quoted.album
+      : m.album?.length
+        ? m.album
+        : []
 
-    const withAudio = /(?:^|\s)-aud(?:\s|$)/i.test(`${text || ''} ${m.text || ''} ${args.join(' ')}`)
+    const sources: StickerSource[] = []
+    if (albumMessages.length) {
+      for (const raw of albumMessages) {
+        const source = buildSource(raw, sock)
+        if (source) sources.push(source)
+      }
+    } else {
+      const fallbackRaw = quoted?.raw || (quoted ? { key: quoted.key, message: quoted.message } : m.raw)
+      const source = fallbackRaw ? buildSource(fallbackRaw, sock) : null
+      if (source) sources.push(source)
+    }
 
-    if (withAudio && !isVideo) {
+    if (!sources.length) {
+      return m.reply('(>_<) Envía una imagen o video con el comando, o responde a uno.')
+    }
+
+    if (withAudio && !sources.some(source => source.isVideo)) {
       return m.reply('(>_<) Responde a un video con #s -aud para crear un sticker con audio.')
     }
 
-    let input = ''
-    let output = ''
-    let audioOutput = ''
+    const total = sources.length
+    const metadata = getStickerMeta(m.sender)
+    const stickerMetadata = {
+      packname: metadata.pack || botConfig.sticker.pack,
+      author: metadata.author || botConfig.sticker.author,
+      emojis: metadata.emojis || botConfig.sticker.emojis,
+    }
+
     let progress: any = null
+    let completed = 0
+    const failures: string[] = []
 
     try {
       progress = await createProgress(sock, m.chat, {
         title: 'Descargando',
-        body: 'Obteniendo el archivo...',
+        body: total > 1 ? `Obteniendo ${total} archivos...` : 'Obteniendo el archivo...',
         description: 'Creando sticker',
       })
 
-      const download = quoted?.download ? quoted.download : m.download
-      const buffer = await download()
-      if (!buffer?.length) throw new Error('No pude descargar el archivo.')
+      for (let index = 0; index < sources.length; index++) {
+        const source = sources[index]
+        const position = total > 1 ? ` (${index + 1}/${total})` : ''
+        let input = ''
+        let output = ''
+        let audioOutput = ''
 
-      input = tempFile('sticker-input', extensionFromMime(mimetype, isVideo ? '.mp4' : '.jpg'))
-      fs.writeFileSync(input, buffer)
+        try {
+          await progress.step({
+            title: 'Descargando',
+            body: `Obteniendo el archivo${position}...`,
+          })
 
-      const meta = getStickerMeta(m.sender)
-      const metadata = {
-        packname: meta.pack || botConfig.sticker.pack,
-        author: meta.author || botConfig.sticker.author,
-        emojis: meta.emojis || botConfig.sticker.emojis,
+          const buffer = await source.download()
+          if (!buffer?.length) throw new Error('El archivo está vacío.')
+
+          input = tempFile(
+            'sticker-input',
+            extensionFromMime(source.mimetype, source.isVideo ? '.mp4' : '.jpg')
+          )
+          fs.writeFileSync(input, buffer)
+
+          if (withAudio && source.isVideo) {
+            await progress.step({
+              title: 'Analizando video',
+              body: `Midiendo la duración y preparando el audio${position}...`,
+            })
+
+            const duration = await probeDuration(input, botConfig.sticker.audioMaxSeconds)
+            output = tempFile('sticker-output', '.webp')
+            audioOutput = tempFile('sticker-audio', '.ogg')
+
+            await progress.step({
+              title: 'Preparando sticker con audio',
+              body: `Convirtiendo el video y extrayendo la pista de audio${position}...`,
+            })
+
+            await sendAudioSticker({
+              sock,
+              chat: m.chat,
+              inputPath: input,
+              outputPath: output,
+              audioPath: audioOutput,
+              maxSeconds: botConfig.sticker.audioMaxSeconds,
+              metadata: stickerMetadata,
+              duration,
+              quoted: replyTarget,
+            })
+          } else {
+            await progress.step({
+              title: source.isVideo ? 'Convirtiendo video' : 'Convirtiendo imagen',
+              body: source.isVideo
+                ? `Creando el sticker animado${position}...`
+                : `Ajustando la imagen a 512×512${position}...`,
+            })
+
+            const sticker = await createStickerBuffer(
+              {
+                mimetype: source.mimetype || (source.isVideo ? 'video/mp4' : 'image/jpeg'),
+                data: buffer,
+              },
+              stickerMetadata
+            )
+
+            await progress.step({
+              title: 'Enviando sticker',
+              body: `Enviando el sticker al chat${position}...`,
+            })
+
+            await m.send({ sticker }, { quoted: replyTarget })
+          }
+
+          completed += 1
+        } catch (error: any) {
+          failures.push(`${total > 1 ? `${index + 1}/${total}: ` : ''}${shortError(error)}`)
+        } finally {
+          removeFile(input)
+          removeFile(output)
+          removeFile(audioOutput)
+        }
       }
 
-      if (withAudio) {
-        await progress.step({
-          title: 'Analizando video',
-          body: 'Midiendo la duración y preparando el audio...',
-        })
-
-        const duration = await probeDuration(input, botConfig.sticker.audioMaxSeconds)
-        output = tempFile('sticker-output', '.webp')
-        audioOutput = tempFile('sticker-audio', '.ogg')
-
-        await progress.step({
-          title: 'Preparando sticker con audio',
-          body: 'Convirtiendo el video y extrayendo la pista de audio...',
-        })
-
-        await sendAudioSticker({
-          sock,
-          chat: m.chat,
-          inputPath: input,
-          outputPath: output,
-          audioPath: audioOutput,
-          maxSeconds: botConfig.sticker.audioMaxSeconds,
-          metadata,
-          duration,
-          quoted: replyTarget,
-        })
-
-        await progress.done({
-          title: 'Listo',
-          body: 'Sticker con audio enviado.',
-          description: 'Sticker con audio listo',
-        })
-        return
+      if (failures.length) {
+        const summary =
+          total > 1
+            ? `(>_<) Convertí ${completed}/${total} archivos.`
+            : '(x_x) No pude crear el sticker.'
+        await progress?.fail?.(summary)
+        return m.reply(
+          [summary, ...failures.slice(0, 5).map(failure => `• ${failure}`)].join('\n')
+        )
       }
 
-      await progress.step({
-        title: isVideo ? 'Convirtiendo video' : 'Convirtiendo imagen',
-        body: isVideo ? 'Creando el sticker animado...' : 'Ajustando la imagen a 512×512...',
-      })
-
-      const sticker = await createStickerBuffer(
-        { mimetype: mimetype || (isVideo ? 'video/mp4' : 'image/jpeg'), data: buffer },
-        metadata
-      )
-
-      await progress.step({
-        title: 'Enviando sticker',
-        body: 'Enviando el sticker al chat...',
-      })
-
-      await m.send({ sticker }, { quoted: replyTarget })
       await progress.done({
         title: 'Listo',
-        body: 'Sticker creado.',
-        description: 'Sticker creado',
+        body:
+          total > 1
+            ? `${completed} stickers enviados.`
+            : 'Sticker creado.',
+        description: total > 1 ? 'Stickers creados' : 'Sticker creado',
       })
       return
     } catch (error: any) {
       const message = shortError(error)
       await progress?.fail(message)
       return m.reply(`(x_x) No pude crear el sticker: ${message}`)
-    } finally {
-      removeFile(input)
-      removeFile(output)
-      removeFile(audioOutput)
     }
   },
 }

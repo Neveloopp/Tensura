@@ -27,9 +27,13 @@ import groupEvents from './cmds/events.ts'
 import seeCommands from './core/system/commandLoader.ts'
 import { flushDB, getSettings, initDB, updateSettings } from './core/system/database.ts'
 import { smsg } from './core/message.ts'
+import { rememberAlbums } from './core/album.ts'
 import { rememberAudioSticker } from './core/messageCache.ts'
 import { rememberViewOnce } from './core/viewOnce.ts'
 import { claimIncoming, shouldProcessIncoming } from './core/incoming.ts'
+import { handleAfkMessage } from './core/afk.ts'
+import { recordGroupMessage } from './core/groupActivity.ts'
+import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
@@ -535,6 +539,8 @@ async function startBot() {
         })
       }
 
+      rememberAlbums(messages || [])
+
       let appendCandidates = 0
       for (const raw of messages || []) {
         if (isAppend) {
@@ -548,6 +554,17 @@ async function startBot() {
         }
         rememberAudioSticker(raw)
         rememberViewOnce(raw)
+
+        const messageChat = normalizeJid(raw?.key?.remoteJid)
+        const messageSender = normalizeJid(raw?.key?.participant || raw?.key?.remoteJid)
+        if (messageChat.endsWith('@g.us') && !raw?.key?.fromMe) {
+          recordGroupMessage(messageChat, messageSender, raw?.pushName || '')
+          if (isSilenced(messageChat, messageSender)) {
+            void Promise.resolve(sock.sendMessage(messageChat, { delete: raw.key })).catch(() => null)
+            continue
+          }
+        }
+        void handleAfkMessage(sock, raw)
         if (!shouldProcessIncoming(sock, raw)) continue
         if (!claimIncoming(raw)) continue
         void (async () => {

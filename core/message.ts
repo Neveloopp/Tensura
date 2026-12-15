@@ -4,6 +4,7 @@
  * m.mentionedJid, m.sender, m.chat, m.pushName, etc.
  */
 import { downloadMediaMessage } from '@whiskeysockets/baileys'
+import { albumForMessage, albumParentForMessage } from './album.ts'
 import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
 import { getViewOnce } from './viewOnce.ts'
 import {
@@ -47,6 +48,10 @@ async function safeDownload(raw: any, sock: any): Promise<Buffer> {
   return withDeadline(attempt(), 'La descarga del archivo multimedia tardó demasiado.')
 }
 
+export async function downloadRawMedia(raw: any, sock: any): Promise<Buffer> {
+  return safeDownload(raw, sock)
+}
+
 export async function smsg(sock: any, raw: any) {
   rememberAudioSticker(raw)
   const message = unwrapMessage(raw?.message)
@@ -69,6 +74,9 @@ export async function smsg(sock: any, raw: any) {
     text: getMessageText(message),
     mentionedJid: (ctx?.mentionedJid || []).map((jid: string) => normalizeJid(jid)),
   }
+
+  m.album = albumForMessage(m.id)
+  m.albumParentId = albumParentForMessage(m.id)
 
   m.sender = normalizeJid(raw?.key?.participant || raw?.key?.remoteJid)
   m.senderName = m.pushName || jidNumber(m.sender)
@@ -136,6 +144,8 @@ export async function smsg(sock: any, raw: any) {
       message: quotedMessage,
       mtype: quotedType,
       msg: quotedMsg,
+      album: albumForMessage(quotedKey.id),
+      albumParentId: albumParentForMessage(quotedKey.id),
       sender: quotedSender,
       from: {
         id: jidNumber(quotedSender),

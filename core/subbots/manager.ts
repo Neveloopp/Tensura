@@ -13,6 +13,10 @@ import {
 import handler from '../../handler.ts'
 import groupEvents from '../../cmds/events.ts'
 import { patchAudioStickerProtocol } from '../audioSticker.ts'
+import { rememberAlbums } from '../album.ts'
+import { handleAfkMessage } from '../afk.ts'
+import { recordGroupMessage } from '../groupActivity.ts'
+import { isSilenced } from '../moderation.ts'
 import { smsg } from '../message.ts'
 import { rememberAudioSticker } from '../messageCache.ts'
 import { rememberViewOnce } from '../viewOnce.ts'
@@ -578,15 +582,25 @@ export class SubBotManager {
     sock.ev.on('messages.upsert', ({ messages, type }: any) => {
       if (type !== 'notify' || !entry.paired || entry.sock !== sock || entry.stopRequested) return
       logSubbot(entry, 'error=none messages.upsert notify', 'notify', 5_000)
+      rememberAlbums(messages || [])
       for (const raw of messages || []) {
         rememberAudioSticker(raw)
         rememberViewOnce(raw)
-        if (!shouldProcessIncoming(sock, raw)) continue
         void (async () => {
           try {
             if (!raw?.message || entry.sock !== sock || entry.stopRequested) return
             const chat = normalizeJid(raw.key?.remoteJid)
             if (isGroupJid(chat) && (await mainBotIsInGroup(chat))) return
+            const sender = normalizeJid(raw.key?.participant || raw.key?.remoteJid)
+            if (isGroupJid(chat) && !raw?.key?.fromMe) {
+              recordGroupMessage(chat, sender, raw?.pushName || '')
+              if (isSilenced(chat, sender)) {
+                await sock.sendMessage(chat, { delete: raw.key }).catch(() => null)
+                return
+              }
+            }
+            await handleAfkMessage(sock, raw)
+            if (!shouldProcessIncoming(sock, raw)) return
             if (!claimIncoming(raw)) return
             const m = await smsg(sock, raw)
             await handler(sock, m)
