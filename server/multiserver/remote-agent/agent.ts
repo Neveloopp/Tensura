@@ -5,7 +5,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { WebSocketServer } from 'ws'
 import { agentIdentityStore } from './store.ts'
 import { collectMetrics } from './resources.ts'
@@ -275,6 +275,7 @@ export class MultiServerAgent {
   private startedAt = new Date().toISOString()
   private drain = false
   private stopping = false
+  private baileysPatchChecked = false
   private metrics = {
     memFree: Number.MAX_SAFE_INTEGER,
     loadPerCore: 0,
@@ -666,6 +667,24 @@ export class MultiServerAgent {
       throw new HttpError(404, 'La sesión del sub bot no contiene creds.json.')
     }
     return { sessionId: id, files }
+  }
+
+  private ensureBaileysPatch(): void {
+    if (this.baileysPatchChecked) return
+    this.baileysPatchChecked = true
+    try {
+      const script = path.join(BOT_ROOT, 'scripts', 'patch-baileys.mjs')
+      if (!fs.existsSync(script)) return
+      const output = execFileSync(process.execPath, [script], {
+        cwd: BOT_ROOT,
+        encoding: 'utf8',
+        timeout: 30_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim()
+      if (output) this.writeLog('info', 'baileys-patch', { message: output })
+    } catch (error) {
+      this.writeLog('warn', 'baileys-patch', { message: toErrorMessage(error) })
+    }
   }
 
   private workerFor(botId: string): { command?: string; workerPath?: string; cwd: string; real: boolean } {
@@ -1342,6 +1361,7 @@ export class MultiServerAgent {
 
   private spawnBot(bot: ManagedBot) {
     const botId = bot.input.botId
+    this.ensureBaileysPatch()
     const worker = this.workerFor(botId)
     const env = {
       ...this.workerEnv(botId),
