@@ -291,6 +291,7 @@ function helpText(): string {
     'Comandos de consola del bot principal:',
     `${MAIN_TEST_PREFIX} status`,
     `${MAIN_TEST_PREFIX} recent [limite]`,
+    `${MAIN_TEST_PREFIX} nodes`,
     `${MAIN_TEST_PREFIX} send <texto>`,
     `${MAIN_TEST_PREFIX} inject [--from <jid|numero>] [--quote <id>] <texto>`,
     `Grupo de pruebas fijo: ${MAIN_TEST_GROUP}`,
@@ -334,6 +335,33 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
     return recent
       .slice(-limit)
       .map((entry, index) => `${index + 1}. ${recentLine(entry)}`)
+      .join('\n')
+  }
+
+  if (action === 'nodes' || action === 'servidores') {
+    const { getRunningMultiServerController } = await import('../server/multiserver/service.ts')
+    const controller = getRunningMultiServerController()
+    if (!controller) return 'multiserver=no'
+    const snapshot = controller.snapshot()
+    const nodes = snapshot.nodes || []
+    if (!nodes.length) return 'No hay nodos de multiserver configurados.'
+    return nodes
+      .map(node => {
+        const bots = node.bots || []
+        const running = bots.filter(bot => bot.status === 'running').length
+        const errors = bots.filter(bot => bot.status === 'error' || bot.status === 'exited').length
+        const parts = [
+          `node=${node.name}`,
+          `status=${node.status}`,
+          `realBots=${node.realBots ? 'yes' : 'no'}`,
+          `running=${running}/${bots.length}`,
+          `errors=${errors}`,
+          `assigned=${node.assignments}`,
+          `seen=${node.lastSeenAt || ''}`,
+        ]
+        if (node.lastError) parts.push(`lastError=${String(node.lastError).slice(0, 180)}`)
+        return parts.join(' ')
+      })
       .join('\n')
   }
 
