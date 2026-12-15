@@ -5,6 +5,7 @@ import fs from 'fs'
 import botConfig from '../../settings.ts'
 import { createStickerBuffer, probeDuration } from '../../core/exif.ts'
 import { sendAudioSticker } from '../../core/audioSticker.ts'
+import { sendStickerPack } from '../../core/stickerPack.ts'
 import { downloadRawMedia } from '../../core/message.ts'
 import { createProgress } from '../../core/progress.ts'
 import { getStickerMeta } from '../../core/system/database.ts'
@@ -126,6 +127,8 @@ export default {
     let progress: any = null
     let completed = 0
     const failures: string[] = []
+    const packMode = albumMessages.length > 1 && !withAudio
+    const packStickers: Buffer[] = []
 
     try {
       progress = await createProgress(sock, m.chat, {
@@ -198,12 +201,20 @@ export default {
               stickerMetadata
             )
 
-            await progress.step({
-              title: 'Enviando sticker',
-              body: `Enviando el sticker al chat${position}...`,
-            })
+            if (packMode) {
+              packStickers.push(sticker)
+              await progress.step({
+                title: 'Preparando pack',
+                body: `Añadiendo sticker al pack${position}...`,
+              })
+            } else {
+              await progress.step({
+                title: 'Enviando sticker',
+                body: `Enviando el sticker al chat${position}...`,
+              })
 
-            await m.send({ sticker }, { quoted: replyTarget })
+              await m.send({ sticker }, { quoted: replyTarget })
+            }
           }
 
           completed += 1
@@ -214,6 +225,25 @@ export default {
           removeFile(output)
           removeFile(audioOutput)
         }
+      }
+
+      if (packMode && packStickers.length) {
+        await progress.step({
+          title: 'Enviando pack',
+          body: `Subiendo el pack de ${packStickers.length} stickers...`,
+        })
+        await sendStickerPack(
+          sock,
+          m.chat,
+          {
+            stickers: packStickers,
+            cover: packStickers[0],
+            name: stickerMetadata.packname,
+            publisher: stickerMetadata.author,
+            emojis: stickerMetadata.emojis,
+          },
+          { quoted: replyTarget }
+        )
       }
 
       if (failures.length) {
@@ -230,10 +260,17 @@ export default {
       await progress.done({
         title: 'Listo',
         body:
-          total > 1
-            ? `${completed} stickers enviados.`
-            : 'Sticker creado.',
-        description: total > 1 ? 'Stickers creados' : 'Sticker creado',
+          packMode && packStickers.length
+            ? `Pack con ${packStickers.length} stickers enviado.`
+            : total > 1
+              ? `${completed} stickers enviados.`
+              : 'Sticker creado.',
+        description:
+          packMode && packStickers.length
+            ? 'Pack de stickers creado'
+            : total > 1
+              ? 'Stickers creados'
+              : 'Sticker creado',
       })
       return
     } catch (error: any) {

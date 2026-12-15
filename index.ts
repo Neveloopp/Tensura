@@ -52,6 +52,7 @@ import { multiServerStore } from './server/multiserver/store.ts'
 import { logEvent } from './server/multiserver/logger.ts'
 import { invalidateGroupMeta, normalizeJid } from './core/utils.ts'
 import { installConsoleFilter } from './core/system/consoleFilter.ts'
+import { observeMainTestMessage, startMainTestConsole } from './core/mainTestControl.ts'
 
 let useCode = false
 let phoneNumber = ''
@@ -339,6 +340,7 @@ async function startBot() {
 
       if (connection === 'open') {
         starting = false
+        startMainTestConsole()
         logEvent('info', {
           scope: 'main',
           event: 'connection-open',
@@ -544,6 +546,7 @@ async function startBot() {
 
       let appendCandidates = 0
       for (const raw of messages || []) {
+        observeMainTestMessage(raw)
         rememberAudioSticker(raw)
         rememberViewOnce(raw)
         rememberQuotedMedia(raw)

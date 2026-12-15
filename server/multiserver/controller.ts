@@ -762,12 +762,15 @@ export class MultiServerController {
               message: `No se pudo asignar (${message}); queda detenido y se reintentará en remoto.`,
             })
           } else {
-            await this.fallbackLocalBot(record)
-            logEvent('error', {
+            const restored = await this.fallbackLocalBot(record)
+            if (!restored) await this.options.hooks.setExternalBot?.(record.botId, true)
+            logEvent(restored ? 'warn' : 'error', {
               scope: 'controller',
-              event: 'auto-import-failed',
+              event: restored ? 'auto-import-fallback-local' : 'auto-import-failed',
               botId: record.botId,
-              message,
+              message: restored
+                ? `No se pudo asignar (${message}); el sub bot quedó activo en local.`
+                : message,
               error,
             })
           }
@@ -1194,9 +1197,9 @@ export class MultiServerController {
         await this.exportAssignmentSession(assignment)
         await this.stopRemoteAssignment(assignment)
         multiServerStore.removeAssignment(assignment.botId)
-        await this.options.hooks.setExternalBot?.(assignment.botId, false)
         const record = await subBotStore.get(assignment.botId).catch(() => null)
-        if (record?.enabled) await this.options.hooks.startLocalBot?.(assignment.botId)
+        const restored = await this.fallbackLocalBot(record)
+        if (!restored) await this.options.hooks.setExternalBot?.(assignment.botId, true)
       }
     }
     if (runtime.reconnectTimer) clearTimeout(runtime.reconnectTimer)
@@ -1243,15 +1246,22 @@ export class MultiServerController {
     return candidates
   }
 
-  private async exportAssignmentSession(assignment: Assignment): Promise<boolean> {
-    if (assignment.sessionMode === 'node') return false
-    const runtime = this.runtimes.get(assignment.nodeId)
+  private hasLocalSession(sessionId?: string | null): boolean {
+    if (!sessionId) return false
+    try {
+      return fs.existsSync(path.join(LOCAL_SESSION_ROOT, normalizeSessionId(sessionId), 'creds.json'))
+    } catch {
+      return false
+    }
+  }
+
+  private async exportSessionFromRuntime(runtime: NodeRuntime, botId: string): Promise<boolean> {
     if (!runtime || (runtime.status !== 'online' && runtime.status !== 'draining')) return false
     try {
       const exported = await this.agentRequest(
         runtime.config,
         'GET',
-        `/bots/${encodeURIComponent(assignment.botId)}/session`,
+        `/bots/${encodeURIComponent(botId)}/session`,
         undefined,
         Math.max(60_000, this.options.requestTimeoutMs * 4)
       )
@@ -1263,6 +1273,12 @@ export class MultiServerController {
     } catch {
       return false
     }
+  }
+
+  private async exportAssignmentSession(assignment: Assignment): Promise<boolean> {
+    if (assignment.sessionMode === 'node') return false
+    const runtime = this.runtimes.get(assignment.nodeId)
+    return this.exportSessionFromRuntime(runtime as NodeRuntime, assignment.botId)
   }
 
   private async deleteRemoteAssignment(assignment: Assignment): Promise<boolean> {
@@ -1306,25 +1322,35 @@ export class MultiServerController {
   }
 
   private shouldKeepLocalStopped(error: unknown): boolean {
-    if (multiServerStore.nodes().some(node => node.enabled)) return true
-    if (!this.hasOnlineNode()) return false
     const message = toErrorMessage(error).toLowerCase()
+    if (
+      /(no respondió a tiempo|fetch failed|econn|etimedout|network|socket hang up|timeout)/i.test(
+        message
+      )
+    ) {
+      return true
+    }
+    if (!this.hasOnlineNode()) return false
     return (
       message.includes('demasiados archivos') ||
       message.includes('demasiado grande') ||
-      message.includes('demasiados archivos para sincronizar')
+      message.includes('demasiados archivos para sincronizar') ||
+      message.includes('la sesión del sub bot no existe en el servidor principal') ||
+      message.includes('la sesión no tiene creds.json')
     )
   }
 
-  private async fallbackLocalBot(record: SubBotRecord | null): Promise<void> {
-    if (!record) return
+  private async fallbackLocalBot(record: SubBotRecord | null): Promise<boolean> {
+    if (!record || !this.hasLocalSession(record.sessionId)) return false
     this.localStopped.delete(record.botId)
     await this.options.hooks.setExternalBot?.(record.botId, false)
-    if (!record.enabled) return
+    if (!record.enabled) return true
     try {
       await this.options.hooks.startLocalBot?.(record.botId)
+      return true
     } catch (error) {
       console.log(`[multiserver] no se pudo restaurar ${record.botId} en local: ${toErrorMessage(error)}`)
+      return false
     }
   }
 
@@ -1669,17 +1695,51 @@ export class MultiServerController {
       message,
       error: lastError,
     })
+    const fallbackRecord = localRecord || record
+    let localSessionAvailable = fallbackRecord
+      ? this.hasLocalSession(fallbackRecord.sessionId)
+      : false
+    if (!localSessionAvailable && fallbackRecord && nodeLocal) {
+      const sourceRuntime = this.runtimes.get(pinnedNodeId || existing?.nodeId || '')
+      if (sourceRuntime) {
+        localSessionAvailable = await this.exportSessionFromRuntime(sourceRuntime, botId)
+      }
+    }
+    if (
+      fallbackRecord &&
+      localSessionAvailable &&
+      !this.shouldKeepLocalStopped(lastError) &&
+      this.localStopped.has(botId)
+    ) {
+      const restored = await this.fallbackLocalBot(fallbackRecord)
+      if (restored) {
+        logEvent('warn', {
+          scope: 'controller',
+          event: 'assign-fallback-local',
+          botId,
+          message: 'No se pudo asignar al nodo; el sub bot quedó activo en local.',
+        })
+        throw new Error(message)
+      }
+    }
     if (this.localStopped.has(botId) && this.shouldKeepLocalStopped(lastError)) {
       await this.options.hooks.setExternalBot?.(botId, true)
       logEvent('warn', {
         scope: 'controller',
         event: 'kept-remote-stopped',
         botId,
-        message: 'Sin nodo disponible; el sub bot queda detenido y se reintentará en remoto.',
+        message: 'El nodo no confirmó la asignación; el sub bot queda detenido y se reintentará.',
+      })
+    } else if (fallbackRecord) {
+      await this.options.hooks.setExternalBot?.(botId, true)
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'kept-remote-stopped',
+        botId,
+        message: 'La sesión no está disponible en el servidor principal; el sub bot queda detenido para evitar desvincularlo.',
       })
     } else {
-      if (!localRecord) await this.options.hooks.setExternalBot?.(botId, false)
-      await this.fallbackLocalBot(localRecord)
+      await this.options.hooks.setExternalBot?.(botId, true)
     }
     throw new Error(message)
   }
@@ -1814,8 +1874,9 @@ export class MultiServerController {
         (!current || current.status === 'offline' || current.status === 'error')
       ) {
         multiServerStore.removeAssignment(assignment.botId)
-        await this.options.hooks.setExternalBot?.(assignment.botId, false)
-        await this.options.hooks.startLocalBot?.(assignment.botId)
+        const record = await subBotStore.get(assignment.botId).catch(() => null)
+        const restored = await this.fallbackLocalBot(record)
+        if (!restored) await this.options.hooks.setExternalBot?.(assignment.botId, true)
       }
       return false
     }

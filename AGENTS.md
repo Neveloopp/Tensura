@@ -31,6 +31,8 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
-- Commit desplegado actualmente en `amateus`, `tg1` y `tg2`: `c8f5e26`.
+- Commit desplegado actualmente en `amateus`, `tg1` y `tg2`: `24fdbec` (SHA `24fdbecec4b26c49177aef700c84d08681ce8561`), desplegado el 2026-12-15.
+- Despliegue verificado: main conectado, 2 nodos online, 17 subbots running y 11 retenidos por deshabilitación permanente de WhatsApp (10 ya retenidos antes del reinicio). `AUTO_UPDATE_REPO=0` restaurado en `amateus`.
+- Pruebas reales de `.ver`, `.s` y AFK aún pendientes en `120363431175089392@g.us`.
 - `npm run check` completo falla por dependencias web ausentes (`react`, `vite`, `@vitejs/plugin-react`); el typecheck del backend sí debe pasar.
 - Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`.

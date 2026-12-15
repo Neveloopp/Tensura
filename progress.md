@@ -33,17 +33,24 @@ Actualizado: 2026-12-15
 - [x] Revisar `git diff --check`.
 
 ## Etapa 5 — Prueba real por WhatsApp
-- [ ] Desplegar candidato o probar en grupo de pruebas con el subbot indicado.
+- [x] Desplegar candidato `24fdbec` en `amateus`, `tg1` y `tg2` (2026-12-15, sin tocar `Sessions/`, `database/` ni `.env`).
 - [ ] Probar `.ver` con imagen/video citado y view-once.
 - [ ] Probar `.s` respondiendo al álbum `3EB005ECC6750FF6D56F90` en `120363431175089392@g.us`.
 - [ ] Probar AFK: activar con motivo arbitrario, responder a mensaje suyo, escribir desde su cuenta y verificar auto-off.
+- [ ] Confirmar que el subbot de pruebas recibe eventos en el grupo (no bloqueado por `mainBotIsInGroup`).
 
 ## Etapa 6 — Commit, push y despliegue
-- [ ] Commit y push a `main`.
-- [ ] Respaldar si corresponde y desplegar en `amateus`, `tg1`, `tg2`.
-- [ ] Verificar salud, conexión, nodos/subbots y logs.
-- [ ] Restaurar configuración temporal y limpiar archivos temporales.
-- [ ] Actualizar `progress.md` y resumen final.
+- [x] Commit y push a `main`: `24fdbec` (`fix(ver,album,afk): recover quoted media, albums and AFK state`).
+- [x] Desplegar en `amateus`, `tg1`, `tg2` y verificar SHA `24fdbecec4b26c49177aef700c84d08681ce8561` en los tres.
+- [x] Verificar salud, conexión, nodos/subbots y logs: main con `connection-open` y 17 subbots running; 2 nodos online; 11 subbots retenidos por `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo` (10 previos al despliegue + 1 nuevo), sin pérdida de sesiones/datos.
+- [x] Restaurar variables temporales y limpiar archivos temporales: `AUTO_UPDATE_REPO=0` restaurado; descargas de verificación eliminadas.
+- [x] Actualizar `progress.md` con el estado de despliegue; resumen final pendiente de las pruebas reales.
+
+## Estado de despliegue (2026-12-15)
+- `amateus`: actualización vía `AUTO_UPDATE_REPO=1` + reinicio; restaurado a `0` tras verificar el SHA.
+- `tg1`/`tg2`: reinicio con `start.sh` (`git -C tensura pull --ff-only`) y agentes reconectados.
+- Logs de `amateus` sin errores/fatales nuevos desde el reinicio (última revisión 14:01 UTC); el estado `starting` de `amateus_get_resources` no reflejó el arranque real, pero los logs muestran main conectado y workers recibiendo `messages.upsert`.
+- Pendiente: pruebas reales en `120363431175089392@g.us`; no se ejecutaron acciones por WhatsApp desde este entorno.
 
 ## Hallazgos
 - `cmds/owner/ver.ts` usa `sock`/`m.quoted`; `safeDownload` en `core/message.ts` lanza el error de `downloadMediaMessage` si el objeto citado no contiene URL/directPath. La causa exacta está en `downloadContentFromMessage` (`messages-media.js:422`) cuando `quotedMessage` llega sin `url` ni `directPath`; antes solo se cacheaban view-once. Se añadió `core/mediaCache.ts` (24 h, 3000 entradas) para conservar el mensaje multimedia original por `stanzaId` y usarlo en `smsg`.
@@ -52,3 +59,27 @@ Actualizado: 2026-12-15
 - `cmds/sticker/sticker.ts` depende de `quoted.album` o `m.album`; si el registro falla, responde “Envía una imagen o video...”.
 - `core/afk.ts` retornaba inmediatamente si `raw.key.fromMe`, por lo que no detectaba mensajes propios para quitar AFK; tampoco resolvía el participante citado de `@lid` a JID real antes de buscar AFK. Ahora compara alias LID/PN/grupo, avisa en citas aunque no haya texto, limpia AFK con cualquier mensaje y resuelve `fromMe` propio. `cmds/otros/afk.ts` solo interpreta controles (`off`/`no`/`quitar`/`status`) si son una sola palabra, permitiendo motivos que empiezan por esas palabras; `setAfk` ya no recorta el motivo a 180 caracteres.
 - Pruebas locales añadidas en `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`; pasan junto con typecheck backend y `git diff --check`.
+
+## Etapa 7 — Pack de stickers y estabilidad de subbots (2026-12-15)
+- [x] Implementar `core/stickerPack.ts`: ZIP stored con CRC32, cifrado AES-256-CBC/HMAC usando la misma `mediaKey` para pack y thumbnail, mappings HKDF/ruta de Baileys, tray icon PNG 96x96, thumbnail JPEG 252x252, subida con `waUploadToServer` y envío con `relayMessage` + `additionalAttributes { type: 'media', mediatype: 'sticker_pack' }`.
+- [x] Integrar el pack en `cmds/sticker/sticker.ts` para álbumes con más de un sticker (conservando envío individual para un solo sticker y para `-aud`).
+- [x] Corregir cierre de socket en `core/subbots/manager.ts`: esperar realmente `sock.end()` antes de ceder al worker remoto, deduplicar `stopLocalBot` concurrente y confirmar el cierre antes del hook de pairing.
+- [x] Evitar que un conflicto de sesión transitorio desactive el subbot: tratar `loggedOut` reciente tras un `conflict` como reconexión transitoria con límite de intentos, registrar el motivo real del fatal y no marcar `disabled` de inmediato.
+- [x] Endurecer fallback del controlador multiserver: no iniciar en local sin `creds.json`, exportar sesión desde el nodo si es necesario y conservar detenido el subbot ante errores de red inciertos.
+- [x] Pasar typecheck backend (`tsc -p tsconfig.tensura.json --noEmit`), pruebas locales de pack/asset ZIP/ffmpeg, prueba de cierre concurrente y conflictos de `SubBotManager`, y `git diff --check`.
+- [ ] Commit, push y despliegue en `amateus`, `tg1` y `tg2`.
+- [ ] Prueba real del pack y re-vinculación de subbot en `120363431175089392@g.us`.
+
+## Hallazgos etapa 7
+- En Baileys rc14 los mappings `MEDIA_PATH_MAP` y `MEDIA_HKDF_KEY_MAPPING` son objetos mutables; añadir `sticker-pack` y `thumbnail-sticker-pack` en runtime permite usar `getMediaKeys` y `waUploadToServer` sin parchear `node_modules`.
+- `encryptedStream` de rc14 no acepta `mediaKey` externa; fue necesario cifrar ambos archivos con la misma clave mediante helper propio (AES-256-CBC + HMAC-SHA256 truncado a 10 bytes).
+- El tray icon del pack se genera como PNG 96x96 y el thumbnail JPEG 252x252 con ffmpeg; `sharp` no carga en Android arm64 y no se usa en el pack.
+- Diez segundos después del conflicto inicial, el throttle de logs ocultó el segundo cierre de `50585117242`; el estado pasó a `disabled` porque ese cierre entró como fatal. El nuevo manejo de gracia de conflicto y el cierre real del socket atacan tanto la causa como el síntoma.
+
+## Etapa 8 — Consola de control para pruebas reales (2026-12-15)
+- [x] Añadir `core/mainTestControl.ts` con listener de consola (`tensura:test`) iniciado al abrir la conexión principal.
+- [x] Comandos: `status`, `recent [limite]`, `send <texto>`, `inject [--from <jid|numero>] [--quote <id>] <texto>`; el destino queda fijo al grupo `120363431175089392@g.us` y `inject` ejecuta el pipeline real de AFK + `handler` usando el socket principal.
+- [x] Integrar observación de mensajes recientes del grupo de pruebas y arranque de consola en `index.ts`; evitar fallos de cita con IDs sintéticos mediante fallback sin `quoted`.
+- [x] Pasar typecheck backend, prueba local `main-test-control.test.ts` y `git diff --check`.
+- [ ] Commit, push y despliegue en `amateus`, `tg1` y `tg2`.
+- [ ] Probar el control por consola en producción y las pruebas reales de `.ver`, `.s` (pack), AFK y subbots en el grupo de pruebas.

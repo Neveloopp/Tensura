@@ -38,6 +38,9 @@ const logger = pino({ level: 'silent' })
 const SESSION_ROOT = path.resolve(process.env.SUBBOT_SESSION_DIR || path.join('Sessions', 'SubBots'))
 const PAIRING_TTL = Math.max(60_000, Number(process.env.SUBBOT_PAIRING_TTL_MS || 180_000))
 const SUPERVISOR_INTERVAL = Math.max(15_000, Number(process.env.SUBBOT_SUPERVISOR_MS || 30_000))
+const CONFLICT_GRACE_MS = 120_000
+const CONFLICT_SETTLE_MS = 60_000
+const MAX_CONFLICT_RECONNECTS = 8
 function subBotBrowser() {
   const value = String(process.env.SUBBOT_BROWSER || '').trim().toLowerCase()
   if (value === 'android') return Browsers.android('Chrome')
@@ -91,6 +94,9 @@ type Entry = {
   codeRequested: boolean
   pairingTimer: NodeJS.Timeout | null
   startedAt: string | null
+  openedAt: number
+  lastConflictAt: number
+  conflictReconnects: number
 }
 
 export type SubBotView = {
@@ -147,6 +153,7 @@ function fatalReason(reason: number): boolean {
 
 export class SubBotManager {
   private instances = new Map<string, Entry>()
+  private closing = new Map<string, Promise<void>>()
   private pending = new Map<string, Entry>()
   private completed = new Map<string, { botId: string; at: number }>()
   private external = new Set<string>()
@@ -243,6 +250,9 @@ export class SubBotManager {
       codeRequested: false,
       pairingTimer: null,
       startedAt: null,
+      openedAt: 0,
+      lastConflictAt: 0,
+      conflictReconnects: 0,
     }
   }
 
@@ -263,15 +273,22 @@ export class SubBotManager {
     this.clearPairingTimer(entry)
   }
 
-  private closeSocket(entry: Entry, reason: string) {
+  private closeSocket(entry: Entry, reason: string): Promise<void> {
     const sock = entry.sock
     entry.sock = null
+    let closing: Promise<void> | null = null
     try {
-      sock?.end?.(new Error(reason))
+      const result = sock?.end?.(new Error(reason))
+      if (result && typeof result.then === 'function') {
+        closing = Promise.resolve(result).catch(() => undefined)
+      }
     } catch {}
-    try {
-      sock?.ws?.close?.()
-    } catch {}
+    if (!closing) {
+      try {
+        sock?.ws?.close?.()
+      } catch {}
+    }
+    return closing || Promise.resolve()
   }
 
   private async generateQr(entry: Entry, qr: string) {
@@ -354,6 +371,7 @@ export class SubBotManager {
     entry.qr = ''
     entry.code = ''
     entry.startedAt = entry.startedAt || new Date().toISOString()
+    entry.openedAt = Date.now()
     entry.reconnectAttempts = 0
     this.clearConnectionTimers(entry)
     this.clearPairingTimer(entry)
@@ -455,6 +473,8 @@ export class SubBotManager {
     this.completed.set(entry.sessionId, { botId, at: Date.now() })
     const hook = this.pairedHook
     if (hook) {
+      entry.stopRequested = true
+      this.clearAllTimers(entry)
       this.setExternalBot(botId, true)
       void (async () => {
         await this.stopLocalBot(botId).catch(() => undefined)
@@ -534,16 +554,44 @@ export class SubBotManager {
       return
     }
 
-    if (
+    const now = Date.now()
+    if (entry.openedAt && now - entry.openedAt > CONFLICT_SETTLE_MS) {
+      entry.conflictReconnects = 0
+    }
+    const explicitConflict =
       reason === DisconnectReason.connectionReplaced ||
       (reason === DisconnectReason.loggedOut && /conflict/i.test(detail))
-    ) {
-      entry.error = message
+    const recentConflict =
+      reason === DisconnectReason.loggedOut &&
+      entry.lastConflictAt > 0 &&
+      now - entry.lastConflictAt <= CONFLICT_GRACE_MS
+
+    if (explicitConflict || recentConflict) {
+      if (explicitConflict) entry.lastConflictAt = now
+      entry.conflictReconnects += 1
+      entry.error = 'Reconectando después de un conflicto de sesión.'
+      logSubbot(
+        entry,
+        `error=conflict code=${reason} intento=${entry.conflictReconnects}/${MAX_CONFLICT_RECONNECTS}${detail ? ` (${detail})` : ''}`,
+        'conflict-close',
+        5_000
+      )
+      if (entry.conflictReconnects > MAX_CONFLICT_RECONNECTS) {
+        void this.fatal(
+          entry,
+          'Otro cliente está usando esta sesión de WhatsApp. Vuelve a vincular el sub bot.',
+          false
+        )
+        return
+      }
       this.scheduleReconnect(entry, 15_000)
       return
     }
 
     if (fatalReason(reason)) {
+      console.log(
+        `[subbot:${entry.botId || entry.sessionId}] session-fatal code=${reason} ${message}${detail ? ` (${detail})` : ''}`
+      )
       void this.fatal(entry, message, false)
       return
     }
@@ -825,6 +873,9 @@ export class SubBotManager {
       codeRequested: false,
       pairingTimer: null,
       startedAt: null,
+      openedAt: 0,
+      lastConflictAt: 0,
+      conflictReconnects: 0,
     }
     this.pending.set(sessionId, entry)
     await this.connect(entry)
@@ -881,21 +932,30 @@ export class SubBotManager {
   async stopLocalBot(botId: string): Promise<boolean> {
     await this.init()
     const id = String(botId || '').replace(/\D/g, '')
+    const pending = this.closing.get(id)
+    if (pending) await pending.catch(() => undefined)
     const entry = this.instances.get(id)
     if (entry) {
-      const socket = entry.sock?.ws
-      entry.stopRequested = true
-      this.clearAllTimers(entry)
-      this.closeSocket(entry, 'Sub bot movido a otro servidor')
-      this.instances.delete(id)
-      if (socket && socket.readyState !== 3) {
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(resolve, 1_500)
-          socket.once?.('close', () => {
-            clearTimeout(timer)
-            resolve()
-          })
-        })
+      const task = (async () => {
+        entry.stopRequested = true
+        this.clearAllTimers(entry)
+        const closed = this.closeSocket(entry, 'Sub bot movido a otro servidor')
+        this.instances.delete(id)
+        let timer: NodeJS.Timeout | null = null
+        await Promise.race([
+          closed,
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, 5_000)
+            timer.unref?.()
+          }),
+        ])
+        if (timer) clearTimeout(timer)
+      })()
+      this.closing.set(id, task)
+      try {
+        await task
+      } finally {
+        if (this.closing.get(id) === task) this.closing.delete(id)
       }
     }
     await subBotStore.markStopped(id).catch(() => undefined)
