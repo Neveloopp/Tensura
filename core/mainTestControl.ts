@@ -28,6 +28,10 @@ const SYNTHETIC_ID_PREFIX = 'TENSURA-TEST-'
 const RECENT_LIMIT = 80
 const MAX_TEXT_LENGTH = 4000
 const CONTROL_LOG = path.resolve('database', 'logs', 'main-test-control.log')
+const TEST_IMAGE_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAIAAAABgCAIAAABaGO0eAAAACXBIWXMAAAABAAAAAQBPJcTWAAAA7ElEQVR4nO3RQQkAIADAQAWjmMz4pjDGPdwlGGzuc0ecpQN+1wCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA1AGsA1gCsAVgDsAZgDcAagDUAawDWAKwBWAOwBmANwBqANQBrANYArAFYA7AGYA3AGoA94M8C7rWi7IEAAAAASUVORK5CYII='
+const TEST_PACK_COVER_BASE64 =
+  'UklGRhICAABXRUJQVlA4IAYCAABQOgCdASoAAgACPm02mUmkIyKhIAgAgA2JaW7hd2EbQAwwi5OQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32ych77ZOQ99snIe+2TkPfbJyHvtk5D32xwAAP7I///2M3//Rm//6M39u4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
 
 type TestAction = {
   action: string
@@ -293,6 +297,8 @@ function helpText(): string {
     `${MAIN_TEST_PREFIX} recent [limite]`,
     `${MAIN_TEST_PREFIX} nodes`,
     `${MAIN_TEST_PREFIX} send <texto>`,
+    `${MAIN_TEST_PREFIX} sendimage [pie]`,
+    `${MAIN_TEST_PREFIX} pack [nombre]`,
     `${MAIN_TEST_PREFIX} inject [--from <jid|numero>] [--quote <id>] <texto>`,
     `Grupo de pruebas fijo: ${MAIN_TEST_GROUP}`,
   ].join('\n')
@@ -395,6 +401,49 @@ export async function runMainTestCommand(line: string): Promise<string | null> {
     const sock = ensureConnected()
     const sent = await sock.sendMessage(MAIN_TEST_GROUP, { text })
     return `texto enviado al grupo de pruebas${sent?.key?.id ? ` id=${sent.key.id}` : ''}`
+  }
+
+  if (action === 'sendimage' || action === 'imagen') {
+    const sock = ensureConnected()
+    const caption = value.slice(0, MAX_TEXT_LENGTH).trim() || 'Prueba multimedia Tensura'
+    const sent = await sock.sendMessage(MAIN_TEST_GROUP, {
+      image: Buffer.from(TEST_IMAGE_BASE64, 'base64'),
+      caption,
+    })
+    const raw = {
+      key: sent?.key || {},
+      message: sent?.message || {},
+      messageTimestamp: sent?.messageTimestamp || Math.floor(Date.now() / 1000),
+      pushName: 'Tensura Test',
+    }
+    recordRecent(raw)
+    return `imagen enviada id=${sent?.key?.id || ''} caption="${caption}"`
+  }
+
+  if (action === 'pack' || action === 'stickerpack') {
+    const sock = ensureConnected()
+    const { sendStickerPack } = await import('./stickerPack.ts')
+    const cover = Buffer.from(TEST_PACK_COVER_BASE64, 'base64')
+    const name = value.slice(0, 60).trim() || 'Prueba Tensura'
+    const result = await sendStickerPack(
+      sock,
+      MAIN_TEST_GROUP,
+      {
+        stickers: [cover],
+        cover,
+        name,
+        publisher: 'Tensura Test',
+        emojis: ['😀'],
+      },
+      {}
+    )
+    recordRecent({
+      key: { remoteJid: MAIN_TEST_GROUP, fromMe: true, id: result.messageId },
+      message: { stickerPackMessage: result.stickerPackMessage },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+      pushName: 'Tensura Test',
+    })
+    return `pack enviado id=${result.messageId} name="${name}"`
   }
 
   if (action === 'inject' || action === 'cmd' || action === 'reply') {
