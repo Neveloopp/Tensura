@@ -82,5 +82,14 @@ Actualizado: 2026-12-15
 - [x] Integrar observación de mensajes recientes del grupo de pruebas y arranque de consola en `index.ts`; evitar fallos de cita con IDs sintéticos mediante fallback sin `quoted`.
 - [x] Registrar cada ejecución y resultado de la consola en `database/logs/main-test-control.log` para leerlo desde el entorno de control, incluyendo resumen de respuestas enviadas por `inject` y estado de nodos con `nodes` (trabajadores, capacidad, estados de asignaciones, errores y score).
 - [x] Pasar typecheck backend, prueba local `main-test-control.test.ts` y `git diff --check`.
-- [ ] Commit, push y despliegue en `amateus`, `tg1` y `tg2`.
-- [ ] Probar el control por consola en producción y las pruebas reales de `.ver`, `.s` (pack), AFK y subbots en el grupo de pruebas.
+- [x] Commit, push y despliegue en `amateus` (`39964d5`, `cf6d51b`, `09f99e4`, `9dbdd27` y `2cfb48e`); `tg1`/`tg2` quedaron en `39964d5` porque los commits posteriores solo afectan el control del bot principal. `AUTO_UPDATE_REPO=0` restaurado en `amateus`.
+- [x] Probar el control por consola en producción: `status`, `inject .ver` sin cita, flujo AFK completo con `--from`/`--quote`, `.bots` y `nodes`.
+- [x] Verificar nodos tras los reinicios: `Tg 1` y `Tg2` online con `realBots=yes`, `maxBots=20`, 9 y 7 workers running (16 en total), 0 errores de workers y 10 asignaciones en estado `error` (3 + 7), todas con `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.`; sin conflictos nuevos.
+- [ ] Probar `.ver` con multimedia citada real y `.s` (pack de álbum) en el grupo de pruebas; requieren mensajes de imagen/álbum en `120363431175089392@g.us` (la caché reciente quedó vacía tras los reinicios).
+- [ ] Confirmar compatibilidad real del `stickerPackMessage` y, si corresponde, re-vincular subbots retenidos.
+
+## Hallazgos etapa 8
+- La consola de Pterodactyl entrega las líneas a `stdin` de Node y el resultado se puede leer en `database/logs/main-test-control.log`.
+- `tensura:test inject` permite probar AFK y comandos sin esperar mensajes externos; `wrapSock` captura respuestas y reintenta sin cita cuando el ID es sintético.
+- `.bots` refleja solo el manager local (`Conectados: 0`); los 16 subbots activos están en nodos externos y se verifican con `tensura:test nodes`.
+- `nodes` ahora informa capacidad (`maxBots`), working/bots, estados de asignaciones, score y resumen de `lastError`, sin exponer tokens.

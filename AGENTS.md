@@ -31,8 +31,8 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
-- Commit desplegado actualmente en `amateus`, `tg1` y `tg2`: `24fdbec` (SHA `24fdbecec4b26c49177aef700c84d08681ce8561`), desplegado el 2026-12-15.
-- Despliegue verificado: main conectado, 2 nodos online, 17 subbots running y 11 retenidos por deshabilitación permanente de WhatsApp (10 ya retenidos antes del reinicio). `AUTO_UPDATE_REPO=0` restaurado en `amateus`.
-- Pruebas reales de `.ver`, `.s` y AFK aún pendientes en `120363431175089392@g.us`.
+- Commit desplegado actualmente en `amateus`: `2cfb48e` (SHA `2cfb48ede679f08e74cefaa9710bf533d7a29848`); `tg1`/`tg2` están en `39964d5` (`39964d5983804865ec8c0232165f97142c93e275`) porque los commits posteriores solo cambian el control del bot principal. `AUTO_UPDATE_REPO=0` restaurado.
+- Estado de nodos verificado con `tensura:test nodes`: `Tg 1` y `Tg2` online (`maxBots=20`), 16 subbots running (9+7), 0 errores de workers y 10 asignaciones en `error` (3+7) con `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.`
+- Consola de pruebas (`tensura:test`) operativa en producción; AFK y `inject .ver` sin cita ya probados. Falta probar en `120363431175089392@g.us` `.ver` con multimedia citada real y `.s` con un álbum real; la caché reciente se pierde en cada reinicio.
 - `npm run check` completo falla por dependencias web ausentes (`react`, `vite`, `@vitejs/plugin-react`); el typecheck del backend sí debe pasar.
 - Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`.
