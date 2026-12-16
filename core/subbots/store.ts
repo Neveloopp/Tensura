@@ -1,6 +1,8 @@
 import fs from 'fs'
 import path from 'path'
 
+export type SubBotBrowser = 'android' | 'ubuntu' | 'macos' | 'windows' | 'baileys'
+
 export type SubBotRecord = {
   botId: string
   name: string
@@ -13,6 +15,7 @@ export type SubBotRecord = {
   lastStartedAt: string | null
   lastStoppedAt: string | null
   lastError: string | null
+  browser?: SubBotBrowser
 }
 
 type StoreData = {
@@ -35,6 +38,15 @@ export function normalizeSubBotId(value: any): string {
     .replace(/\D/g, '')
   if (!BOT_ID.test(id)) throw new Error('El ID del sub bot no es válido.')
   return id
+}
+
+export function normalizeSubBotBrowser(value: any): SubBotBrowser | null {
+  const browser = String(value || '').trim().toLowerCase()
+  if (browser === 'ubuntu' || browser === 'desktop') return 'ubuntu'
+  if (browser === 'android' || browser === 'macos' || browser === 'windows' || browser === 'baileys') {
+    return browser
+  }
+  return null
 }
 
 export function normalizeSubBotPhone(value: any): string {
@@ -67,6 +79,7 @@ function normalizeRecord(input: any): SubBotRecord | null {
     const botId = normalizeSubBotId(input?.botId)
     const phone = String(input?.phone || botId).replace(/\D/g, '').slice(0, 15)
     const managerPhone = String(input?.managerPhone || '').replace(/\D/g, '').slice(0, 15)
+    const browser = normalizeSubBotBrowser(input?.browser)
     return {
       botId,
       name: text(input?.name, 80) || phone || botId,
@@ -79,6 +92,7 @@ function normalizeRecord(input: any): SubBotRecord | null {
       lastStartedAt: optionalDate(input?.lastStartedAt),
       lastStoppedAt: optionalDate(input?.lastStoppedAt),
       lastError: input?.lastError ? text(input.lastError, 500) : null,
+      ...(browser ? { browser } : {}),
     }
   } catch {
     return null
@@ -187,6 +201,7 @@ class SubBotStore {
       phone?: string
       managerPhone?: string
       ownerAccountId?: string
+      browser?: SubBotBrowser
     }
   ): Promise<SubBotRecord> {
     return this.mutate(data => {
@@ -198,6 +213,8 @@ class SubBotStore {
       if (patch.phone) record.phone = String(patch.phone).replace(/\D/g, '').slice(0, 15)
       if (patch.managerPhone) record.managerPhone = String(patch.managerPhone).replace(/\D/g, '').slice(0, 15)
       if (patch.ownerAccountId) record.ownerAccountId = text(patch.ownerAccountId, 80)
+      const browser = normalizeSubBotBrowser(patch.browser)
+      if (browser) record.browser = browser
       record.enabled = true
       record.lastError = null
       return clone(record)

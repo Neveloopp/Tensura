@@ -15,6 +15,8 @@ export const SUBBOT_FATAL_EXIT_CODE = 42
 export type NodeRuntimeStatus = 'connecting' | 'online' | 'offline' | 'draining' | 'error'
 export type BotRuntimeStatus = 'starting' | 'running' | 'stopping' | 'stopped' | 'exited' | 'error'
 
+export type AgentSubBotBrowser = 'android' | 'ubuntu' | 'macos' | 'windows' | 'baileys'
+
 export type AgentSubBotRecord = {
   botId: string
   name: string
@@ -27,6 +29,7 @@ export type AgentSubBotRecord = {
   lastStartedAt: string | null
   lastStoppedAt: string | null
   lastError: string | null
+  browser?: AgentSubBotBrowser
 }
 
 export type SessionFile = {
@@ -310,6 +313,12 @@ export function normalizeAgentRecord(value: unknown): AgentSubBotRecord | null {
   try {
     const input = value as Partial<AgentSubBotRecord>
     const botId = normalizeBotId(input?.botId)
+    const rawBrowser = String(input?.browser || '').trim().toLowerCase()
+    const browser = rawBrowser === 'desktop' ? 'ubuntu' : rawBrowser
+    const validBrowser: AgentSubBotBrowser | null =
+      browser === 'android' || browser === 'ubuntu' || browser === 'macos' || browser === 'windows' || browser === 'baileys'
+        ? browser
+        : null
     return {
       botId,
       name: text(input?.name, 80) || botId,
@@ -322,6 +331,7 @@ export function normalizeAgentRecord(value: unknown): AgentSubBotRecord | null {
       lastStartedAt: optionalDate(input?.lastStartedAt),
       lastStoppedAt: optionalDate(input?.lastStoppedAt),
       lastError: input?.lastError ? text(input.lastError, 500) : null,
+      ...(validBrowser ? { browser: validBrowser } : {}),
     }
   } catch {
     return null

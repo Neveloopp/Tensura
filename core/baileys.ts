@@ -1,7 +1,21 @@
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 
 export const BAILEYS_WA_VERSION: [number, number, number] = [2, 3000, 1057510314]
-export const BAILEYS_PACKAGE_VERSION = '7.0.0-rc14'
+export const BAILEYS_PACKAGE_VERSION = '7.2.3'
+
+export function installedBaileysVersion(): string {
+  try {
+    const file = fileURLToPath(
+      new URL('../node_modules/@whiskeysockets/baileys/package.json', import.meta.url)
+    )
+    const version = String(JSON.parse(fs.readFileSync(file, 'utf8'))?.version || '').trim()
+    return version || 'unknown'
+  } catch {
+    return BAILEYS_PACKAGE_VERSION
+  }
+}
 
 export async function resolveBaileysVersion(): Promise<[number, number, number]> {
   try {

@@ -111,3 +111,18 @@ Actualizado: 2026-12-15
 - `downloadMediaMessage` requiere `ctx` como 4.º argumento y llama `ctx.reuploadRequest(message)` con el mensaje completo; el fallback antiguo de `safeDownload` no recuperaba ubicaciones ni forzaba retry tras 404/410.
 - El `append` de envíos propios se programa en `process.nextTick` antes de que resuelva la promesa de `sendMessage`; el tracker espera envíos pendientes para reconocerlos sin confundir mensajes del teléfono.
 - `Browsers.android('Chrome')` en rc14 produce `['Chrome', 'Android', '']` y activa `Platform.ANDROID`; el valor por defecto de subbots se mantiene configurable con `SUBBOT_BROWSER`.
+
+## Etapa 10 — Baileys 7.2.3 y vinculación por código (2026-12-16)
+- [x] Actualizar `@whiskeysockets/baileys` a `7.2.3` exacto (`package.json`/`package-lock.json`) y mostrar la versión realmente instalada en `tensura:test status` (`baileys.version`).
+- [x] En `core/subbots/manager.ts`, solicitar el código solo después de recibir `qr`/`pair-device`, con guardas de solicitud en curso, sin reintentos ante rechazo permanente y con mensajes de error claros mediante `core/pairing.ts`.
+- [x] Persistir `browser` por sub bot en `core/subbots/store.ts` y `server/multiserver/remote-agent/protocol.ts`: nuevas vinculaciones usan Ubuntu, registros existentes sin campo conservan Android y el navegador sobrevive asignaciones/reinicios.
+- [x] En `index.ts`, usar Ubuntu para una vinculación principal nueva con marcador `tensura-browser.json` en la sesión, preservando Android para la sesión principal ya registrada; esperar QR antes de pedir código y mostrar rechazos de WhatsApp.
+- [x] Pasar typecheck backend y pruebas locales existentes más `pairing-browser.test.ts` (normalización/persistencia de navegador, agente remoto, errores de vinculación, espera de QR, deduplicación y rechazo permanente).
+- [ ] Commit, push, despliegue y `npm install` en `amateus`, `tg1` y `tg2`; verificar `baileys.version=7.2.3`.
+- [ ] Probar re-vinculación real de un sub bot y confirmar visualmente el pack de stickers; sigue pendiente la notificación AFK con multimedia citada.
+
+## Hallazgos etapa 10
+- Baileys `7.2.3` valida `companion_hello` con `query`, revierte `creds.me`/`pairingCode` si WhatsApp rechaza y rechaza la promesa; aun así el código debe pedirse tras el evento `qr` (`pair-device`) y no con un temporizador a ciegas.
+- `Browsers.android('Chrome')` en 7.2.3 usa platform ID experimental y el issue #3010 reporta fallos de vinculación/login; Ubuntu se usa solo para nuevas vinculaciones y Android se conserva para conexiones existentes.
+- `7.2.3` reconoce `stickerPackMessage`/`audioStickerPackMessage` en `getEncMediaType` (no en `getMediaType`); el envío usa `relayMessage` con `additionalAttributes { type: 'media', mediatype: 'sticker_pack' }`, mientras el parche/chequeo existente detecta la cadena nativa y evita duplicarla.
+- `makeWASocket` de 7.2.3 usa `autoConnect: true` por defecto y destruye el socket al cerrar emitiendo `connection.update`; el esquema de reconexión del manager sigue siendo compatible.

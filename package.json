@@ -29,7 +29,7 @@
     "node": ">=20.0.0"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.2.3",
     "axios": "^1.7.9",
     "boxen": "^8.0.1",
     "cfonts": "^3.3.0",

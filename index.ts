@@ -39,6 +39,7 @@ import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { resolveBaileysVersion } from './core/baileys.ts'
+import { describePairingError } from './core/pairing.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
 import { subBotStore } from './core/subbots/store.ts'
@@ -256,6 +257,23 @@ async function applyStoredAccountKeys(
   }
 }
 
+
+function mainSessionBrowser(registered: boolean) {
+  const marker = path.join(sessionDir, 'tensura-browser.json')
+  if (registered) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(marker, 'utf8'))
+      if (saved?.browser === 'ubuntu') return Browsers.ubuntu('Chrome')
+    } catch {}
+    return Browsers.android('Chrome')
+  }
+  try {
+    fs.mkdirSync(sessionDir, { recursive: true })
+    fs.writeFileSync(marker, `${JSON.stringify({ browser: 'ubuntu' })}\n`, { mode: 0o600 })
+  } catch {}
+  return Browsers.ubuntu('Chrome')
+}
+
 async function startBot() {
   if (starting) return
   starting = true
@@ -272,7 +290,7 @@ async function startBot() {
       version,
       logger,
       printQRInTerminal: false,
-      browser: Browsers.android('Chrome'),
+      browser: mainSessionBrowser(registered),
       auth: {
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -289,39 +307,79 @@ async function startBot() {
 
     sock.ev.on('creds.update', saveCreds)
 
-    if (useCode && !registered && phoneNumber) {
-      pairingTimer = setTimeout(async () => {
-        for (let attempt = 1; attempt <= 3; attempt += 1) {
-          if ((global as any).sock !== sock || sock.user?.id) return
-
-          try {
-            const code = await sock.requestPairingCode(phoneNumber)
-            if ((global as any).sock !== sock) return
-
-            const pretty = String(code || '').match(/.{1,4}/g)?.join('-') || code
-            logEvent('info', {
-              scope: 'main',
-              event: 'pairing-code',
-              message: String(pretty),
-            })
-            console.log(chalk.bgMagenta.white.bold('\n  CÓDIGO DE VINCULACIÓN  '), chalk.bold.white(pretty), '\n')
-            console.log(
-              chalk.gray(
-                '  WhatsApp → Dispositivos vinculados → Vincular con número de teléfono.\n' +
-                  '  El código anterior ya no sirve si reinicias el bot.\n'
-              )
-            )
-            return
-          } catch (error: any) {
-            console.log(
-              chalk.yellow(`  No pude generar el código (${attempt}/3): ${error?.message || error}`)
-            )
-            if (attempt < 3) await new Promise(resolve => setTimeout(resolve, 5000))
-          }
+    let codeRequested = false
+    let codeInFlight = false
+    let codeFailed = false
+    const requestMainPairingCode = async () => {
+      if (!useCode || registered || !phoneNumber || codeRequested || codeInFlight || codeFailed) return
+      if ((global as any).sock !== sock || sock.user?.id) return
+      if (pairingTimer) {
+        clearTimeout(pairingTimer)
+        pairingTimer = null
+      }
+      codeInFlight = true
+      let lastError: unknown = null
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        if ((global as any).sock !== sock || sock.user?.id) {
+          codeInFlight = false
+          return
         }
+        try {
+          const code = await sock.requestPairingCode(phoneNumber)
+          codeInFlight = false
+          if ((global as any).sock !== sock || sock.user?.id) return
+          codeRequested = true
+          const pretty = String(code || '').match(/.{1,4}/g)?.join('-') || code
+          logEvent('info', {
+            scope: 'main',
+            event: 'pairing-code',
+            message: String(pretty),
+          })
+          console.log(chalk.bgMagenta.white.bold('\n  CÓDIGO DE VINCULACIÓN  '), chalk.bold.white(pretty), '\n')
+          console.log(
+            chalk.gray(
+              '  WhatsApp → Dispositivos vinculados → Vincular con número de teléfono.\n' +
+                '  El código anterior ya no sirve si reinicias el bot.\n'
+            )
+          )
+          return
+        } catch (error: any) {
+          lastError = error
+          if ((global as any).sock !== sock || sock.user?.id) {
+            codeInFlight = false
+            return
+          }
+          const info = describePairingError(error)
+          if (info.permanent || attempt === 3) break
+          await new Promise(resolve => setTimeout(resolve, 4000))
+        }
+      }
+      codeInFlight = false
+      const info = describePairingError(lastError)
+      codeFailed = true
+      logEvent('warn', {
+        scope: 'main',
+        event: 'pairing-code-failed',
+        message: info.message,
+      })
+      console.log(chalk.red(`\n  ${info.message}\n`))
+    }
 
-        console.log(chalk.red('No se pudo generar el código de vinculación. Reinicia Tensura e inténtalo otra vez.'))
-      }, 2000)
+    if (useCode && !registered && phoneNumber) {
+      pairingTimer = setTimeout(() => {
+        pairingTimer = null
+        if (codeRequested || codeInFlight || codeFailed) return
+        if ((global as any).sock !== sock || sock.user?.id) return
+        console.log(
+          chalk.yellow('  WhatsApp aún no envió la solicitud de vinculación. Esperando para generar el código...')
+        )
+      }, 20_000)
+      pairingTimer.unref?.()
+      sock.ev.on('connection.update', (update: any) => {
+        if (update?.qr && useCode && !registered && phoneNumber) {
+          void requestMainPairingCode()
+        }
+      })
     }
 
     sock.ev.on('connection.update', async update => {

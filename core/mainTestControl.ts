@@ -7,6 +7,7 @@ import handler from '../handler.ts'
 import { handleAfkMessage } from './afk.ts'
 import { albumForMessage, rememberAlbums } from './album.ts'
 import { claimIncoming, shouldProcessIncoming } from './incoming.ts'
+import { installedBaileysVersion } from './baileys.ts'
 import { getQuotedMedia, rememberQuotedMedia } from './mediaCache.ts'
 import { rememberAudioSticker } from './messageCache.ts'
 import { smsg } from './message.ts'
@@ -331,6 +332,7 @@ async function statusText(): Promise<string> {
     'main.user=' + String(sock?.user?.id || ''),
     'main.name=' + String(sock?.user?.name || ''),
     'main.ws.open=' + String(Boolean(sock?.ws?.isOpen)),
+    'baileys.version=' + installedBaileysVersion(),
     'test.group=' + MAIN_TEST_GROUP,
     'test.group.subject=' + groupSubject,
     'test.recent=' + recent.length,

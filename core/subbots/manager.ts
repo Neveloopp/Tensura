@@ -25,11 +25,14 @@ import { rememberQuotedMedia } from '../mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
 import { resolveBaileysVersion } from '../baileys.ts'
+import { describePairingError } from '../pairing.ts'
 import { mainBotIsInGroup } from './mainGroups.ts'
 import {
+  normalizeSubBotBrowser,
   normalizeSubBotId,
   normalizeSubBotPhone,
   subBotStore,
+  type SubBotBrowser,
   type SubBotRecord,
 } from './store.ts'
 
@@ -42,13 +45,17 @@ const SUPERVISOR_INTERVAL = Math.max(15_000, Number(process.env.SUBBOT_SUPERVISO
 const CONFLICT_GRACE_MS = 120_000
 const CONFLICT_SETTLE_MS = 60_000
 const MAX_CONFLICT_RECONNECTS = 8
-function subBotBrowser() {
-  const value = String(process.env.SUBBOT_BROWSER || '').trim().toLowerCase()
-  if (value === 'ubuntu' || value === 'desktop') return Browsers.ubuntu('Chrome')
+function subBotBrowser(browser?: SubBotBrowser) {
+  const value = browser || normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) || 'android'
+  if (value === 'ubuntu') return Browsers.ubuntu('Chrome')
   if (value === 'macos') return Browsers.macOS('Chrome')
   if (value === 'windows') return Browsers.windows('Chrome')
   if (value === 'baileys') return Browsers.baileys('Chrome')
   return Browsers.android('Chrome')
+}
+
+function defaultPairingBrowser(): SubBotBrowser {
+  return normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) || 'ubuntu'
 }
 
 const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
@@ -81,6 +88,7 @@ type Entry = {
   phone: string
   managerPhone: string
   ownerAccountId: string
+  browser: SubBotBrowser
   method: PairingMethod | null
   sock: any
   status: Status
@@ -93,6 +101,8 @@ type Entry = {
   reconnectTimer: NodeJS.Timeout | null
   codeTimer: NodeJS.Timeout | null
   codeRequested: boolean
+  codeInFlight: boolean
+  pairingReady: boolean
   pairingTimer: NodeJS.Timeout | null
   startedAt: string | null
   openedAt: number
@@ -237,6 +247,10 @@ export class SubBotManager {
       phone: record.phone,
       managerPhone: record.managerPhone,
       ownerAccountId: record.ownerAccountId,
+      browser:
+        normalizeSubBotBrowser(record.browser) ||
+        normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) ||
+        'android',
       method: null,
       sock: null,
       status: record.enabled ? 'offline' : 'disabled',
@@ -249,6 +263,8 @@ export class SubBotManager {
       reconnectTimer: null,
       codeTimer: null,
       codeRequested: false,
+      codeInFlight: false,
+      pairingReady: false,
       pairingTimer: null,
       startedAt: null,
       openedAt: 0,
@@ -317,6 +333,8 @@ export class SubBotManager {
     entry.error = String(message || 'No se pudo completar la vinculación.')
     entry.qr = ''
     entry.code = ''
+    entry.codeInFlight = false
+    entry.pairingReady = false
     this.clearAllTimers(entry)
     this.closeSocket(entry, entry.error)
     if (removeSession) {
@@ -443,6 +461,7 @@ export class SubBotManager {
         phone: botId,
         managerPhone: entry.managerPhone,
         ownerAccountId: entry.ownerAccountId,
+        browser: entry.browser,
       })
       if (existing.sessionId !== entry.sessionId) {
         await fs.promises.rm(this.sessionDir(existing.sessionId), { recursive: true, force: true }).catch(() => undefined)
@@ -455,6 +474,7 @@ export class SubBotManager {
         sessionId: entry.sessionId,
         managerPhone: entry.managerPhone,
         ownerAccountId: entry.ownerAccountId,
+        browser: entry.browser,
         enabled: true,
       })
     }
@@ -610,8 +630,13 @@ export class SubBotManager {
   private bindEvents(entry: Entry, sock: any) {
     sock.ev.on('connection.update', (update: any) => {
       if (entry.sock !== sock) return
-      if (update?.qr && !entry.paired && entry.method === 'qr') {
-        void this.generateQr(entry, String(update.qr))
+      if (update?.qr && !entry.paired) {
+        entry.pairingReady = true
+        if (entry.method === 'qr') {
+          void this.generateQr(entry, String(update.qr))
+        } else if (entry.method === 'code') {
+          void this.requestPairingCode(entry, sock)
+        }
       }
       if (update?.connection === 'open') {
         if (this.isExternalBot(entry.botId)) {
@@ -717,34 +742,51 @@ export class SubBotManager {
     entry.reconnectTimer.unref?.()
   }
 
-  private scheduleCode(entry: Entry, sock: any, registered: boolean) {
-    if (registered || entry.method !== 'code' || !entry.phone || entry.paired || entry.codeRequested) return
-    entry.codeTimer = setTimeout(async () => {
-      if (entry.sock !== sock || entry.stopRequested || entry.paired) return
-      let lastError: any = null
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
+  private async requestPairingCode(entry: Entry, sock: any) {
+    if (
+      entry.paired ||
+      entry.stopRequested ||
+      entry.sock !== sock ||
+      entry.method !== 'code' ||
+      !entry.phone ||
+      entry.codeRequested ||
+      entry.codeInFlight
+    ) {
+      return
+    }
+    entry.codeInFlight = true
+    let lastError: unknown = null
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      if (entry.sock !== sock || entry.stopRequested || entry.paired) {
+        entry.codeInFlight = false
+        return
+      }
+      try {
+        const code = await sock.requestPairingCode(entry.phone)
+        entry.codeInFlight = false
         if (entry.sock !== sock || entry.stopRequested || entry.paired) return
-        try {
-          const code = await sock.requestPairingCode(entry.phone)
-          if (entry.sock !== sock) return
-          entry.code = String(code || '')
-          entry.codeRequested = true
-          entry.error = ''
-          entry.status = 'pairing'
+        entry.code = String(code || '')
+        entry.codeRequested = true
+        entry.error = ''
+        entry.status = 'pairing'
+        return
+      } catch (error: any) {
+        lastError = error
+        if (entry.sock !== sock || entry.stopRequested || entry.paired) {
+          entry.codeInFlight = false
           return
-        } catch (error: any) {
-          lastError = error
-          if (attempt < 3) await wait(4000)
         }
+        const info = describePairingError(error)
+        if (info.permanent || attempt === 3) break
+        await wait(4000)
       }
-      if (entry.sock === sock && !entry.paired) {
-        await this.failPairing(
-          entry,
-          lastError?.message || 'No se pudo generar el código de vinculación.'
-        )
-      }
-    }, 2500)
-    entry.codeTimer.unref?.()
+    }
+    entry.codeInFlight = false
+    if (entry.sock === sock && !entry.stopRequested && !entry.paired) {
+      const info = describePairingError(lastError)
+      entry.error = info.message
+      await this.failPairing(entry, info.message)
+    }
   }
 
   private async connect(entry: Entry): Promise<void> {
@@ -752,6 +794,13 @@ export class SubBotManager {
     this.clearConnectionTimers(entry)
     entry.status = 'connecting'
     entry.error = ''
+    if (!entry.paired) {
+      entry.qr = ''
+      entry.code = ''
+      entry.codeRequested = false
+      entry.codeInFlight = false
+      entry.pairingReady = false
+    }
     fs.mkdirSync(entry.sessionDir, { recursive: true })
 
     try {
@@ -761,7 +810,7 @@ export class SubBotManager {
         version,
         logger,
         printQRInTerminal: false,
-        browser: subBotBrowser(),
+        browser: subBotBrowser(entry.browser),
         auth: {
           creds: state.creds,
           keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -775,7 +824,6 @@ export class SubBotManager {
       trackOutgoingMessages(sock)
       sock.ev.on('creds.update', saveCreds)
       this.bindEvents(entry, sock)
-      this.scheduleCode(entry, sock, Boolean(state.creds.registered))
     } catch (error: any) {
       if (!entry.paired) {
         await this.failPairing(entry, error?.message || 'No se pudo iniciar la vinculación.')
@@ -872,6 +920,7 @@ export class SubBotManager {
       phone,
       managerPhone,
       ownerAccountId,
+      browser: defaultPairingBrowser(),
       method,
       sock: null,
       status: 'pairing',
@@ -884,6 +933,8 @@ export class SubBotManager {
       reconnectTimer: null,
       codeTimer: null,
       codeRequested: false,
+      codeInFlight: false,
+      pairingReady: false,
       pairingTimer: null,
       startedAt: null,
       openedAt: 0,
