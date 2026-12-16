@@ -33,7 +33,7 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 ## Historial reciente
 - Commit desplegado (código): `3987430` (`fix(subbots): use Android Phone identity for view-once`) en `amateus`, `tg1` y `tg2`; parche de identidad Android aplicado en los tres nodos, `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` sin cambios.
 - Etapa anterior: `6a78529` actualizó Baileys a `7.2.3`, pidió códigos tras `qr`/`pair-device` y añadió `browser` por sub bot; `tensura:test status` confirma `baileys.version=7.2.3`.
-- Estado actual (2026-12-16): `main` conectado; nodos `Tg 1`/`Tg2` online con workers reactivándose tras el reinicio; los sub bots retenidos por `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.` siguen en `error` y no se tocaron sus sesiones.
+- Estado actual (2026-12-16 14:15 UTC): `main` conectado con `baileys.version=7.2.3`; `Tg 1` online con 9/9 workers y `Tg2` con 5/5, 0 errores de workers; 11 asignaciones (3+8) siguen en `error` por `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.` y no se tocaron sus sesiones.
 - Pendiente principal: re-vincular un sub bot con `browser='ubuntu'` (los nuevos ya usan Android Phone) y probar `.ver` con una vista única citada en `120363431175089392@g.us`; también faltan las validaciones visuales del pack y el aviso AFK citando multimedia.
 - `npm run check` completo falla por dependencias web ausentes (`react`, `vite`, `@vitejs/plugin-react`); el typecheck del backend sí debe pasar.
 - Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`, `pairing-browser.test.ts`, `android-identity.test.ts`; compartidas en `/data/data/com.termux/files/usr/tmp/opencode/regression-test/regression-fixes.test.ts`.

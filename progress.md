@@ -136,6 +136,7 @@ Actualizado: 2026-12-16
 - [x] Pasar typecheck backend, `git diff --check`, `pairing-browser.test.ts` (espera `browser='android'`), nuevo `android-identity.test.ts` y las pruebas existentes `subbot-manager.test.ts`, `sticker-pack.test.ts`, `main-test-control.test.ts` y `regression-fixes.test.ts`.
 - [x] Commit y push `3987430` (`fix(subbots): use Android Phone identity for view-once`); desplegado en `amateus`, `tg1` y `tg2` (`/.git/refs/heads/main` = `3987430` en los tres).
 - [x] Verificar parche en producción: `amateus` main conectado con `baileys.version=7.2.3`; agentes de `tg1`/`tg2` registraron `identidad Android: aplicada` al iniciar workers y `companion-reg-client-utils.js` quedó con el parche. `AUTO_UPDATE_REPO=0` restaurado en `amateus`; no se modificaron `start.sh`, `Sessions/`, `database/` ni `.env`.
+- [x] Verificar salud final (2026-12-16 14:15 UTC): `Tg 1` 9/9 workers y `Tg2` 5/5, `errors=0`; 11 asignaciones siguen en `error` (3+8) por la deshabilitación previa de WhatsApp. `main.connected=yes` y `baileys.version=7.2.3`.
 - [ ] Re-vincular un sub bot que tenga `browser='ubuntu'` (los nuevos ya usan Android Phone) y probar en `120363431175089392@g.us` una vista única nueva citada con `.ver`.
 - [ ] Completar las validaciones visuales pendientes del pack de stickers y del aviso AFK citando multimedia real.
 
