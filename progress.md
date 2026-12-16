@@ -1,6 +1,6 @@
 # Progreso de correcciones Tensura
 
-Actualizado: 2026-12-15
+Actualizado: 2026-12-16
 
 ## Etapa 0 — Contexto y registro
 - [x] Guardar instrucciones permanentes en `AGENTS.md`.
@@ -118,7 +118,8 @@ Actualizado: 2026-12-15
 - [x] Persistir `browser` por sub bot en `core/subbots/store.ts` y `server/multiserver/remote-agent/protocol.ts`: nuevas vinculaciones usan Ubuntu, registros existentes sin campo conservan Android y el navegador sobrevive asignaciones/reinicios.
 - [x] En `index.ts`, usar Ubuntu para una vinculación principal nueva con marcador `tensura-browser.json` en la sesión, preservando Android para la sesión principal ya registrada; esperar QR antes de pedir código y mostrar rechazos de WhatsApp.
 - [x] Pasar typecheck backend y pruebas locales existentes más `pairing-browser.test.ts` (normalización/persistencia de navegador, agente remoto, errores de vinculación, espera de QR, deduplicación y rechazo permanente).
-- [ ] Commit, push, despliegue y `npm install` en `amateus`, `tg1` y `tg2`; verificar `baileys.version=7.2.3`.
+- [x] Commit y push `6a78529`; desplegado en `amateus`, `tg1` y `tg2` con `npm install` actualizado y `baileys.version=7.2.3` verificado en `amateus` y en el paquete instalado de ambos nodos (`/.git/refs/heads/main` = `6a78529` en los tres).
+- [x] Restaurar `AUTO_UPDATE_REPO=0` en `amateus` y `start.sh` de `tg1`/`tg2`; nodos online tras el reinicio (`Tg 1` 3/3 y `Tg2` 2/2 workers running).
 - [ ] Probar re-vinculación real de un sub bot y confirmar visualmente el pack de stickers; sigue pendiente la notificación AFK con multimedia citada.
 
 ## Hallazgos etapa 10

@@ -31,8 +31,8 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
-- Commit desplegado actualmente en `amateus`: `2cfb48e` (SHA `2cfb48ede679f08e74cefaa9710bf533d7a29848`); `tg1`/`tg2` están en `39964d5` (`39964d5983804865ec8c0232165f97142c93e275`) porque los commits posteriores solo cambian el control del bot principal. `AUTO_UPDATE_REPO=0` restaurado.
-- Estado de nodos verificado con `tensura:test nodes`: `Tg 1` y `Tg2` online (`maxBots=20`), 16 subbots running (9+7), 0 errores de workers y 10 asignaciones en `error` (3+7) con `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.`
-- Consola de pruebas (`tensura:test`) operativa en producción; AFK y `inject .ver` sin cita ya probados. Falta probar en `120363431175089392@g.us` `.ver` con multimedia citada real y `.s` con un álbum real; la caché reciente se pierde en cada reinicio.
+- Commit desplegado (código): `6a78529` (SHA `6a785295f67cba79f01a8dc142683ed13d565828`) en `amateus`, `tg1` y `tg2`; `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` restaurado tras la instalación temporal. Baileys `7.2.3` confirmado con `tensura:test status` (`baileys.version=7.2.3`) y en `node_modules` de ambos nodos.
+- Estado de nodos verificado con `tensura:test nodes` (2026-12-16 13:22 UTC): `Tg 1` y `Tg2` online (`maxBots=20`), 5 subbots running (3+2), 0 errores de workers y 11 asignaciones en `error` (3+8) con `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.`
+- Consola de pruebas (`tensura:test`) operativa en producción; AFK y `inject .ver` sin cita ya probados. Falta probar en `120363431175089392@g.us` `.ver` con multimedia citada real, `.s` con un álbum real y la re-vinculación real con Baileys 7.2.3.
 - `npm run check` completo falla por dependencias web ausentes (`react`, `vite`, `@vitejs/plugin-react`); el typecheck del backend sí debe pasar.
 - Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`.
