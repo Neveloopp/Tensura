@@ -24,7 +24,7 @@ import { rememberViewOnce } from '../viewOnce.ts'
 import { rememberQuotedMedia } from '../mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
-import { resolveBaileysVersion } from '../baileys.ts'
+import { androidPhoneBrowser, resolveBaileysVersion } from '../baileys.ts'
 import { describePairingError } from '../pairing.ts'
 import { mainBotIsInGroup } from './mainGroups.ts'
 import {
@@ -51,11 +51,11 @@ function subBotBrowser(browser?: SubBotBrowser) {
   if (value === 'macos') return Browsers.macOS('Chrome')
   if (value === 'windows') return Browsers.windows('Chrome')
   if (value === 'baileys') return Browsers.baileys('Chrome')
-  return Browsers.android('Chrome')
+  return androidPhoneBrowser('Chrome')
 }
 
 function defaultPairingBrowser(): SubBotBrowser {
-  return normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) || 'ubuntu'
+  return normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) || 'android'
 }
 
 const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(

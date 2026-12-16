@@ -5,6 +5,10 @@ import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 export const BAILEYS_WA_VERSION: [number, number, number] = [2, 3000, 1057510314]
 export const BAILEYS_PACKAGE_VERSION = '7.2.3'
 
+export function androidPhoneBrowser(browser = 'Chrome'): [string, string, string] {
+  return [browser, 'Android', '15']
+}
+
 export function installedBaileysVersion(): string {
   try {
     const file = fileURLToPath(

@@ -38,7 +38,7 @@ import { recordGroupMessage } from './core/groupActivity.ts'
 import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
-import { resolveBaileysVersion } from './core/baileys.ts'
+import { androidPhoneBrowser, resolveBaileysVersion } from './core/baileys.ts'
 import { describePairingError } from './core/pairing.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
@@ -265,13 +265,8 @@ function mainSessionBrowser(registered: boolean) {
       const saved = JSON.parse(fs.readFileSync(marker, 'utf8'))
       if (saved?.browser === 'ubuntu') return Browsers.ubuntu('Chrome')
     } catch {}
-    return Browsers.android('Chrome')
   }
-  try {
-    fs.mkdirSync(sessionDir, { recursive: true })
-    fs.writeFileSync(marker, `${JSON.stringify({ browser: 'ubuntu' })}\n`, { mode: 0o600 })
-  } catch {}
-  return Browsers.ubuntu('Chrome')
+  return androidPhoneBrowser('Chrome')
 }
 
 async function startBot() {
