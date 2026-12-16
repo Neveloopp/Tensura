@@ -3,7 +3,7 @@
 ## Objetivo actual
 Corregir y probar en producción, sin perder sesiones ni datos:
 
-1. `.ver`: falla con `No valid media URL or directPath present in message` al recuperar un archivo citado.
+1. `.ver`: en sub bots, WhatsApp no entrega `mediaKey` de vistas únicas a sesiones web Ubuntu; se usa Android Phone y falta validar la re-vinculación y una vista única citada real.
 2. `.s` (stickers): al responder a un álbum debe convertir todas sus imágenes/videos en stickers, no pedir una sola imagen/video.
 3. `.afk`:
    - Al responder a un mensaje del usuario AFK debe avisar que está ausente.
@@ -31,8 +31,9 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
-- Commit desplegado (código): `6a78529` (SHA `6a785295f67cba79f01a8dc142683ed13d565828`) en `amateus`, `tg1` y `tg2`; `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` restaurado tras la instalación temporal. Baileys `7.2.3` confirmado con `tensura:test status` (`baileys.version=7.2.3`) y en `node_modules` de ambos nodos.
-- Estado de nodos verificado con `tensura:test nodes` (2026-12-16 13:22 UTC): `Tg 1` y `Tg2` online (`maxBots=20`), 5 subbots running (3+2), 0 errores de workers y 11 asignaciones en `error` (3+8) con `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.`
-- Consola de pruebas (`tensura:test`) operativa en producción; AFK y `inject .ver` sin cita ya probados. Falta probar en `120363431175089392@g.us` `.ver` con multimedia citada real, `.s` con un álbum real y la re-vinculación real con Baileys 7.2.3.
+- Commit desplegado (código): `3987430` (`fix(subbots): use Android Phone identity for view-once`) en `amateus`, `tg1` y `tg2`; parche de identidad Android aplicado en los tres nodos, `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` sin cambios.
+- Etapa anterior: `6a78529` actualizó Baileys a `7.2.3`, pidió códigos tras `qr`/`pair-device` y añadió `browser` por sub bot; `tensura:test status` confirma `baileys.version=7.2.3`.
+- Estado actual (2026-12-16): `main` conectado; nodos `Tg 1`/`Tg2` online con workers reactivándose tras el reinicio; los sub bots retenidos por `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.` siguen en `error` y no se tocaron sus sesiones.
+- Pendiente principal: re-vincular un sub bot con `browser='ubuntu'` (los nuevos ya usan Android Phone) y probar `.ver` con una vista única citada en `120363431175089392@g.us`; también faltan las validaciones visuales del pack y el aviso AFK citando multimedia.
 - `npm run check` completo falla por dependencias web ausentes (`react`, `vite`, `@vitejs/plugin-react`); el typecheck del backend sí debe pasar.
-- Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`.
+- Pruebas locales: `/data/data/com.termux/files/usr/tmp/opencode/tensura-test/test.ts`, `pairing-browser.test.ts`, `android-identity.test.ts`; compartidas en `/data/data/com.termux/files/usr/tmp/opencode/regression-test/regression-fixes.test.ts`.

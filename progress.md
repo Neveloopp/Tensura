@@ -115,7 +115,7 @@ Actualizado: 2026-12-16
 ## Etapa 10 — Baileys 7.2.3 y vinculación por código (2026-12-16)
 - [x] Actualizar `@whiskeysockets/baileys` a `7.2.3` exacto (`package.json`/`package-lock.json`) y mostrar la versión realmente instalada en `tensura:test status` (`baileys.version`).
 - [x] En `core/subbots/manager.ts`, solicitar el código solo después de recibir `qr`/`pair-device`, con guardas de solicitud en curso, sin reintentos ante rechazo permanente y con mensajes de error claros mediante `core/pairing.ts`.
-- [x] Persistir `browser` por sub bot en `core/subbots/store.ts` y `server/multiserver/remote-agent/protocol.ts`: nuevas vinculaciones usan Ubuntu, registros existentes sin campo conservan Android y el navegador sobrevive asignaciones/reinicios.
+- [x] Persistir `browser` por sub bot en `core/subbots/store.ts` y `server/multiserver/remote-agent/protocol.ts`: nuevas vinculaciones usan Ubuntu, registros existentes sin campo conservan Android y el navegador sobrevive asignaciones/reinicios (superado en etapa 11: nuevas vinculaciones usan Android Phone).
 - [x] En `index.ts`, usar Ubuntu para una vinculación principal nueva con marcador `tensura-browser.json` en la sesión, preservando Android para la sesión principal ya registrada; esperar QR antes de pedir código y mostrar rechazos de WhatsApp.
 - [x] Pasar typecheck backend y pruebas locales existentes más `pairing-browser.test.ts` (normalización/persistencia de navegador, agente remoto, errores de vinculación, espera de QR, deduplicación y rechazo permanente).
 - [x] Commit y push `6a78529`; desplegado en `amateus`, `tg1` y `tg2` con `npm install` actualizado y `baileys.version=7.2.3` verificado en `amateus` y en el paquete instalado de ambos nodos (`/.git/refs/heads/main` = `6a78529` en los tres).
@@ -127,3 +127,19 @@ Actualizado: 2026-12-16
 - `Browsers.android('Chrome')` en 7.2.3 usa platform ID experimental y el issue #3010 reporta fallos de vinculación/login; Ubuntu se usa solo para nuevas vinculaciones y Android se conserva para conexiones existentes.
 - `7.2.3` reconoce `stickerPackMessage`/`audioStickerPackMessage` en `getEncMediaType` (no en `getMediaType`); el envío usa `relayMessage` con `additionalAttributes { type: 'media', mediatype: 'sticker_pack' }`, mientras el parche/chequeo existente detecta la cadena nativa y evita duplicarla.
 - `makeWASocket` de 7.2.3 usa `autoConnect: true` por defecto y destruye el socket al cerrar emitiendo `connection.update`; el esquema de reconexión del manager sigue siendo compatible.
+
+## Etapa 11 — Identidad Android Phone para vistas únicas (2026-12-16)
+- [x] Confirmar que el fallo de `.ver` en sub bots (`No pude recuperar el archivo citado: El mensaje citado no incluye la clave del archivo multimedia.`) se debe a que WhatsApp no entrega `mediaKey`/contenido de vistas únicas a sesiones vinculadas como compañero web Ubuntu; la sesión principal Android sí funciona.
+- [x] Revisar evidencia de issue #2930, PR #2201 y comentario confirmado con `@qadeerxd/baileys` rc18 para cuenta personal Android Companion; no instalar `arslanmd-baileys` (marcado malware) ni `@qadeerxd/baileys` (auto-follow del canal del mantenedor), solo replicar los parches mínimos.
+- [x] Añadir `androidPhoneBrowser()` en `core/baileys.ts`: `['Chrome', 'Android', '15']`. Nuevos sub bots usan `android` por defecto; `SUBBOT_BROWSER` conserva overrides explícitos. `mainSessionBrowser()` usa Android Phone en nuevas sesiones y conserva Ubuntu si existe el marcador registrado.
+- [x] Ampliar `scripts/patch-baileys.mjs` de forma idempotente: `getUserAgent` envía `device: 'Android'` cuando el navegador incluye `android`; `getCompanionWebClientType`/`getCompanionPlatformId` resuelven Android Companion a Chrome y el display de emparejamiento queda `Chrome (Android)`.
+- [x] Pasar typecheck backend, `git diff --check`, `pairing-browser.test.ts` (espera `browser='android'`), nuevo `android-identity.test.ts` y las pruebas existentes `subbot-manager.test.ts`, `sticker-pack.test.ts`, `main-test-control.test.ts` y `regression-fixes.test.ts`.
+- [x] Commit y push `3987430` (`fix(subbots): use Android Phone identity for view-once`); desplegado en `amateus`, `tg1` y `tg2` (`/.git/refs/heads/main` = `3987430` en los tres).
+- [x] Verificar parche en producción: `amateus` main conectado con `baileys.version=7.2.3`; agentes de `tg1`/`tg2` registraron `identidad Android: aplicada` al iniciar workers y `companion-reg-client-utils.js` quedó con el parche. `AUTO_UPDATE_REPO=0` restaurado en `amateus`; no se modificaron `start.sh`, `Sessions/`, `database/` ni `.env`.
+- [ ] Re-vincular un sub bot que tenga `browser='ubuntu'` (los nuevos ya usan Android Phone) y probar en `120363431175089392@g.us` una vista única nueva citada con `.ver`.
+- [ ] Completar las validaciones visuales pendientes del pack de stickers y del aviso AFK citando multimedia real.
+
+## Hallazgos etapa 11
+- El error no se origina en `ver.ts` ni en la caché local: WhatsApp no incluye `mediaKey` en el mensaje citado que recibe una sesión web-class; por eso la recuperación de `mediaLocation` no encuentra la clave.
+- `Browsers.android('Chrome')` de 7.2.3 ya activa `Platform.ANDROID`, pero stock enviaba `device: 'Desktop'` y trataba el tuple Android como `OTHER_WEB_CLIENT`; el parche alinea dispositivo, client type, platform ID y display con la configuración Android Companion confirmada.
+- Los sub bots existentes con `browser='ubuntu'` deben re-vincularse para adoptar Android; las sesiones antiguas sin campo `browser` ya usan Android. No se migraron sesiones ni se tocaron credenciales.
