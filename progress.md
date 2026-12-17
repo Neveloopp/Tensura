@@ -152,7 +152,7 @@ Actualizado: 2026-12-16
 - [x] Añadir hitos del worker (`created`, cambios de estado con booleanos `hasCode`/`hasQr`, `hook-completed`, `timeout`, `shutdown`, `failed`) en `server/multiserver/remote-agent/pair-worker.ts` y `pair-exit` con duración/código/señal en `agent.ts`.
 - [x] Mejorar el mensaje de cierre 401 durante vinculación: ahora indica rechazo antes de completar (código 401 / motivo desconocido) en lugar de “La sesión fue cerrada desde WhatsApp.”; las sesiones ya vinculadas conservan su tratamiento.
 - [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), prueba local `pairing-diagnostics.test.mts` (identidad Android, normalización, errores, etapas y redacción) y `git diff --check`.
-- [ ] Commit, push y despliegue en `tg1` y `tg2` preservando `Sessions/`, `database/` y `.env`.
+- [x] Commit y push `5c4e0fb` (`fix(subbots): add safe pairing stage diagnostics`); desplegado en `tg1` y `tg2` vía reinicio con `start.sh` (`git pull --ff-only`), con `/.git/refs/heads/main` = `5c4e0fb` verificado en ambos y agentes iniciados a las 14:44 UTC (sin tocar `Sessions/`, `database/` ni `.env`).
 - [ ] Solicitar un reintento de vinculación por código y analizar los logs de etapa para identificar si el fallo ocurre antes o después de `primary_hello`/`companion_finish`.
 - [ ] Tras una vinculación estable, validar en `120363431175089392@g.us`: `.ver` con vista única citada, stickers de álbum y aviso AFK citando multimedia.
 
