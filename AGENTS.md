@@ -31,6 +31,7 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
+- Etapa 12 (2026-12-17): diagnóstico seguro de etapas de vinculación en manager/worker/agente y mensaje específico para cierre 401 durante vinculación; MCPs no usados (`wile`, `orbitx`, `orbix`, `cloudflare`, `ads`) eliminados de la configuración local. Pendiente desplegar y reintentar vinculación para analizar las etapas capturadas.
 - Commit desplegado (código): `3987430` (`fix(subbots): use Android Phone identity for view-once`) en `amateus`, `tg1` y `tg2`; parche de identidad Android aplicado en los tres nodos, `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` sin cambios.
 - Etapa anterior: `6a78529` actualizó Baileys a `7.2.3`, pidió códigos tras `qr`/`pair-device` y añadió `browser` por sub bot; `tensura:test status` confirma `baileys.version=7.2.3`.
 - Estado actual (2026-12-16 14:15 UTC): `main` conectado con `baileys.version=7.2.3`; `Tg 1` online con 9/9 workers y `Tg2` con 5/5, 0 errores de workers; 11 asignaciones (3+8) siguen en `error` por `WhatsApp deshabilitó el sub bot y requiere volver a vincularlo.` y no se tocaron sus sesiones.

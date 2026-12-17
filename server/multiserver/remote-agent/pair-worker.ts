@@ -30,6 +30,15 @@ process.chdir(botRoot)
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
+function safeError(error: unknown): string {
+  const text = String((error as any)?.message || error || 'error')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\+?\d(?:[\d\s-]{5,})\d/g, '[num]')
+    .replace(/\b[A-Z0-9]{8}\b/g, '[code]')
+  return text.slice(0, 180) || 'error'
+}
+
 async function writeState(value: Record<string, unknown>) {
   await fs.promises.mkdir(path.dirname(stateFile), { recursive: true })
   const temporary = `${stateFile}.${process.pid}.tmp`
@@ -65,9 +74,11 @@ subBotManager.setPairedHook(async (botId: string) => {
       record,
       completedAt: new Date().toISOString(),
     })
+    console.log('[pair-worker] stage=hook-completed')
     finished = true
     setTimeout(() => process.exit(0), 250)
   } catch (error: any) {
+    console.error(`[pair-worker] stage=hook-error error=${safeError(error)}`)
     await writeState({
       sessionId,
       method,
@@ -85,6 +96,7 @@ subBotManager.setPairedHook(async (botId: string) => {
 async function shutdown(code = 0) {
   if (stopping) return
   stopping = true
+  console.log('[pair-worker] stage=shutdown')
   if (!finished && sessionId) {
     await subBotManager.cancelPairing(sessionId, ownerAccountId).catch(() => undefined)
   }
@@ -105,13 +117,22 @@ async function main() {
   })
   sessionId = created.sessionId
   await writeState({ ...created, sessionId, createdAt: new Date().toISOString() })
+  console.log('[pair-worker] stage=created')
 
   const deadline = Date.now() + 12 * 60_000
+  let lastViewLog = ''
   while (!finished && !stopping && Date.now() < deadline) {
     await wait(750)
     if (finished || stopping) break
     const view = await subBotManager.getPairing(sessionId, ownerAccountId).catch(() => null)
     if (!view) continue
+    const viewLog = `${view.status}|${view.code ? 'code' : ''}|${view.qr ? 'qr' : ''}|${view.error || ''}`
+    if (viewLog !== lastViewLog) {
+      lastViewLog = viewLog
+      console.log(
+        `[pair-worker] stage=state status=${view.status} hasCode=${Boolean(view.code)} hasQr=${Boolean(view.qr)}${view.error ? ` error=${safeError(view.error)}` : ''}`
+      )
+    }
     const record =
       view.status === 'completed' && view.botId
         ? await subBotStore.get(view.botId).catch(() => null)
@@ -130,6 +151,7 @@ async function main() {
   }
 
   if (!finished) {
+    console.log('[pair-worker] stage=timeout')
     await writeState({
       sessionId,
       method,
@@ -145,6 +167,7 @@ async function main() {
 }
 
 async function fail(error: unknown) {
+  console.error(`[pair-worker] stage=failed error=${safeError(error)}`)
   await writeState({
     sessionId,
     method,
@@ -155,7 +178,6 @@ async function fail(error: unknown) {
     error: String((error as any)?.message || error),
   }).catch(() => undefined)
   if (sessionId) await subBotManager.cancelPairing(sessionId, ownerAccountId).catch(() => undefined)
-  console.error(`[pair-worker] ${String((error as any)?.message || error)}`)
   process.exit(1)
 }
 

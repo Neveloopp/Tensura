@@ -462,6 +462,7 @@ export class MultiServerAgent {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
+    const pairStartedAt = Date.now()
     let stderr = ''
     child.stdout?.on('data', chunk => {
       this.writeLog('info', 'pair-output', {
@@ -474,6 +475,14 @@ export class MultiServerAgent {
       this.writeLog('warn', 'pair-output', {
         pairId,
         message: String(chunk).slice(0, 2000),
+      })
+    })
+    child.once('exit', (code, signal) => {
+      this.writeLog('info', 'pair-exit', {
+        pairId,
+        code,
+        signal: signal || '',
+        durationMs: Date.now() - pairStartedAt,
       })
     })
     this.pairings.set(pairId, {

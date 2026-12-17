@@ -77,6 +77,30 @@ function logSubbot(entry: Entry, message: unknown, key: string, intervalMs = 60_
   console.log(`[subbot:${entry.botId || entry.sessionId}] ${text}`)
 }
 
+function sanitizePairDiagnostic(value: unknown, max = 140): string {
+  const text = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\+?\d(?:[\d\s-]{5,})\d/g, '[num]')
+    .replace(/\b[A-Z0-9]{8}\b/g, '[code]')
+  return text.slice(0, max)
+}
+
+function pairErrorDiagnostic(error: unknown): string {
+  const input = error as any
+  const code = Number(
+    input?.output?.statusCode ||
+      input?.output?.payload?.statusCode ||
+      input?.statusCode ||
+      0
+  )
+  const message = sanitizePairDiagnostic(
+    input?.output?.payload?.message || input?.message || input || 'sin-detalle',
+    120
+  )
+  return `${code ? `code=${code} ` : ''}msg=${message || 'sin-detalle'}`
+}
+
 type PairingMethod = 'qr' | 'code'
 type Status = 'pairing' | 'connecting' | 'online' | 'offline' | 'disabled' | 'error'
 
@@ -156,6 +180,18 @@ function statusFromReason(reason: number): string {
   if (reason === DisconnectReason.badSession) return 'La sesión de WhatsApp no es válida.'
   if (reason === DisconnectReason.connectionReplaced) return 'Otra sesión reemplazó a este sub bot.'
   return reason ? `WhatsApp cerró la conexión (código ${reason}).` : 'Se perdió la conexión con WhatsApp.'
+}
+
+function pairingCloseMessage(reason: number, detail: string): string {
+  if (reason === DisconnectReason.loggedOut) {
+    return /unknown/i.test(detail)
+      ? 'WhatsApp rechazó la vinculación antes de completarla (código 401, motivo desconocido). Verifica el número, espera unos minutos y genera un código nuevo.'
+      : 'WhatsApp rechazó la vinculación antes de completarla (código 401). Verifica el número y genera un código nuevo.'
+  }
+  if (reason === DisconnectReason.forbidden) {
+    return 'WhatsApp rechazó esta vinculación (código 403). Genera un código nuevo.'
+  }
+  return statusFromReason(reason)
 }
 
 function fatalReason(reason: number): boolean {
@@ -328,6 +364,9 @@ export class SubBotManager {
 
   private async failPairing(entry: Entry, message: string, removeSession = true) {
     if (entry.stopRequested) return
+    this.pairDiagnostic(entry, 'pairing-failed', {
+      error: sanitizePairDiagnostic(message, 140),
+    })
     entry.stopRequested = true
     entry.status = 'error'
     entry.error = String(message || 'No se pudo completar la vinculación.')
@@ -419,6 +458,7 @@ export class SubBotManager {
       const deadline = Date.now() + 10_000
       while (!sock?.authState?.creds?.registered && Date.now() < deadline) await wait(200)
       if (!sock?.authState?.creds?.registered) {
+        this.pairDiagnostic(entry, 'complete-unregistered')
         await this.failPairing(
           entry,
           'WhatsApp no confirmó la vinculación. Genera un código o QR nuevo.'
@@ -427,6 +467,7 @@ export class SubBotManager {
       }
       await wait(600)
     }
+    this.pairDiagnostic(entry, 'complete-registered')
 
     const name = String(sock?.user?.name || botId)
     const existing = await subBotStore.get(botId)
@@ -520,9 +561,14 @@ export class SubBotManager {
       return
     }
     if (!entry.paired) {
+      this.pairDiagnostic(entry, 'complete-pairing')
       try {
         await this.completePairing(entry, sock, botId)
+        this.pairDiagnostic(entry, 'complete-pairing-ok')
       } catch (error: any) {
+        this.pairDiagnostic(entry, 'complete-pairing-error', {
+          error: pairErrorDiagnostic(error),
+        })
         await this.failPairing(entry, error?.message || 'No se pudo guardar el sub bot.')
       }
       return
@@ -549,10 +595,20 @@ export class SubBotManager {
         error?.statusCode ||
         0
     )
-    const message = statusFromReason(reason)
     const detail = String(error?.message || error?.output?.payload?.message || '')
       .replace(/\s+/g, ' ')
       .slice(0, 180)
+    const message = entry.paired
+      ? statusFromReason(reason)
+      : pairingCloseMessage(reason, detail)
+    const closeStage =
+      !entry.paired && reason === DisconnectReason.restartRequired
+        ? 'close-restart-515'
+        : 'pairing-close'
+    this.pairDiagnostic(entry, closeStage, {
+      code: reason,
+      detail: detail || error?.name || '',
+    })
     logSubbot(
       entry,
       `error=connection-close code=${reason} ${message}${detail ? ` (${detail})` : ''}`,
@@ -627,10 +683,140 @@ export class SubBotManager {
     this.scheduleReconnect(entry)
   }
 
+  private pairDiagnostic(
+    entry: Entry,
+    stage: string,
+    fields: Record<string, string | number | boolean | undefined | null> = {}
+  ) {
+    if (entry.paired) return
+    const parts = Object.entries(fields)
+      .filter(([, value]) => value !== undefined && value !== null && value !== '')
+      .map(
+        ([key, value]) =>
+          `${key}=${sanitizePairDiagnostic(value, 100).replace(/\s+/g, '_') || 'none'}`
+      )
+    console.log(
+      `[subbot-pair:${entry.sessionId}] stage=${stage}${parts.length ? ` ${parts.join(' ')}` : ''}`
+    )
+  }
+
+  private bindPairingDiagnostics(entry: Entry, sock: any) {
+    const ws = sock?.ws
+    if (!ws || typeof ws.on !== 'function') return
+    const safeTag = (node: any) =>
+      String(node?.tag || '')
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 48)
+    const tagList = (nodes: any) =>
+      (Array.isArray(nodes) ? nodes : [])
+        .map(safeTag)
+        .filter(Boolean)
+        .slice(0, 10)
+    const on = (event: string, handler: (node: any) => void) => {
+      try {
+        ws.on(event, handler)
+      } catch {}
+    }
+    on('CB:iq,type:set,pair-device', () => {
+      if (entry.sock !== sock || entry.paired) return
+      this.pairDiagnostic(entry, 'pair-device')
+    })
+    on('CB:iq,,pair-success', () => {
+      if (entry.sock !== sock || entry.paired) return
+      this.pairDiagnostic(entry, 'pair-success')
+    })
+    on('CB:success', () => {
+      if (entry.sock !== sock || entry.paired) return
+      this.pairDiagnostic(entry, 'login-success')
+    })
+    on('CB:failure', (node: any) => {
+      if (entry.sock !== sock || entry.paired) return
+      const reason = String(node?.attrs?.reason || '')
+        .replace(/[^0-9]/g, '')
+        .slice(0, 6)
+      this.pairDiagnostic(entry, 'connection-failure', { reason })
+    })
+    on('CB:stream:error', (node: any) => {
+      if (entry.sock !== sock || entry.paired) return
+      const children = Array.isArray(node?.content) ? node.content : []
+      const conflict = children.find((child: any) => child?.tag === 'conflict')
+      const reasonNode = conflict || children[0]
+      const innerReason =
+        !conflict && Array.isArray(reasonNode?.content)
+          ? reasonNode.content.find((child: any) => child?.tag)
+          : null
+      const code = String(node?.attrs?.code || '')
+        .replace(/[^0-9]/g, '')
+        .slice(0, 4)
+      const conflictType = conflict
+        ? String(conflict?.attrs?.type || '')
+            .replace(/[^a-zA-Z0-9_-]/g, '')
+            .slice(0, 40)
+        : ''
+      this.pairDiagnostic(entry, 'stream-error', {
+        code,
+        reason: safeTag(innerReason || reasonNode) || 'unknown',
+        type: conflictType,
+      })
+    })
+    on('CB:notification', (node: any) => {
+      if (entry.sock !== sock || entry.paired) return
+      const children = Array.isArray(node?.content) ? node.content : []
+      const tags = tagList(children)
+      const reg = children.find(
+        (child: any) => child?.tag === 'link_code_companion_reg'
+      )
+      if (!reg) {
+        const type = String(node?.attrs?.type || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 40)
+        this.pairDiagnostic(entry, 'notification', {
+          type,
+          tags: tags.join(',') || 'none',
+        })
+        return
+      }
+      const regStage =
+        String(reg?.attrs?.stage || '')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 40) || 'none'
+      const fields = tagList(reg?.content)
+      this.pairDiagnostic(entry, 'link-code-notification', {
+        reg_stage: regStage,
+        fields: fields.join(',') || 'none',
+      })
+    })
+  }
+
   private bindEvents(entry: Entry, sock: any) {
+    if (!entry.paired) this.bindPairingDiagnostics(entry, sock)
+    let lastCredsSignature = ''
+    sock.ev.on('creds.update', (creds: any) => {
+      if (entry.sock !== sock || entry.paired) return
+      const target = creds && typeof creds === 'object' ? creds : {}
+      const registered = Boolean(
+        target.registered ?? sock?.authState?.creds?.registered
+      )
+      const pairing = Boolean(
+        target.pairingCode ?? sock?.authState?.creds?.pairingCode
+      )
+      const me = Boolean(target.me ?? sock?.authState?.creds?.me)
+      const signature = `${registered}|${pairing}|${me}`
+      if (signature === lastCredsSignature) return
+      lastCredsSignature = signature
+      this.pairDiagnostic(entry, 'creds-update', {
+        registered,
+        pairing,
+        me,
+      })
+    })
     sock.ev.on('connection.update', (update: any) => {
       if (entry.sock !== sock) return
+      if (update?.isNewLogin && !entry.paired) {
+        this.pairDiagnostic(entry, 'pair-new-login')
+      }
       if (update?.qr && !entry.paired) {
+        this.pairDiagnostic(entry, 'qr-ready', { method: entry.method || '' })
         entry.pairingReady = true
         if (entry.method === 'qr') {
           void this.generateQr(entry, String(update.qr))
@@ -639,6 +825,7 @@ export class SubBotManager {
         }
       }
       if (update?.connection === 'open') {
+        if (!entry.paired) this.pairDiagnostic(entry, 'connection-open')
         if (this.isExternalBot(entry.botId)) {
           entry.stopRequested = true
           this.clearAllTimers(entry)
@@ -726,7 +913,11 @@ export class SubBotManager {
   private restartPairing(entry: Entry) {
     if (this.shuttingDown || entry.stopRequested) return
     entry.reconnectAttempts += 1
+    this.pairDiagnostic(entry, 'restart-515', {
+      attempt: entry.reconnectAttempts,
+    })
     if (entry.reconnectAttempts > 5) {
+      this.pairDiagnostic(entry, 'restart-exhausted')
       void this.failPairing(entry, 'WhatsApp no completó la vinculación. Genera un QR o código nuevo.')
       return
     }
@@ -762,6 +953,7 @@ export class SubBotManager {
         return
       }
       try {
+        this.pairDiagnostic(entry, 'code-request-attempt', { attempt })
         const code = await sock.requestPairingCode(entry.phone)
         entry.codeInFlight = false
         if (entry.sock !== sock || entry.stopRequested || entry.paired) return
@@ -769,6 +961,7 @@ export class SubBotManager {
         entry.codeRequested = true
         entry.error = ''
         entry.status = 'pairing'
+        this.pairDiagnostic(entry, 'code-request-ok', { attempt })
         return
       } catch (error: any) {
         lastError = error
@@ -777,6 +970,11 @@ export class SubBotManager {
           return
         }
         const info = describePairingError(error)
+        this.pairDiagnostic(entry, 'code-request-error', {
+          attempt,
+          permanent: info.permanent,
+          error: pairErrorDiagnostic(error),
+        })
         if (info.permanent || attempt === 3) break
         await wait(4000)
       }
@@ -784,6 +982,10 @@ export class SubBotManager {
     entry.codeInFlight = false
     if (entry.sock === sock && !entry.stopRequested && !entry.paired) {
       const info = describePairingError(lastError)
+      this.pairDiagnostic(entry, 'code-request-failed', {
+        permanent: info.permanent,
+        error: pairErrorDiagnostic(lastError),
+      })
       entry.error = info.message
       await this.failPairing(entry, info.message)
     }
@@ -800,6 +1002,11 @@ export class SubBotManager {
       entry.codeRequested = false
       entry.codeInFlight = false
       entry.pairingReady = false
+      this.pairDiagnostic(entry, 'connect', {
+        method: entry.method || '',
+        browser: entry.browser,
+        attempt: entry.reconnectAttempts,
+      })
     }
     fs.mkdirSync(entry.sessionDir, { recursive: true })
 
@@ -821,11 +1028,20 @@ export class SubBotManager {
         getMessage: async () => undefined,
       })
       entry.sock = sock
+      if (!entry.paired) {
+        this.pairDiagnostic(entry, 'socket-created', {
+          browser: entry.browser,
+          version: version.join('.'),
+        })
+      }
       trackOutgoingMessages(sock)
       sock.ev.on('creds.update', saveCreds)
       this.bindEvents(entry, sock)
     } catch (error: any) {
       if (!entry.paired) {
+        this.pairDiagnostic(entry, 'connect-error', {
+          error: pairErrorDiagnostic(error),
+        })
         await this.failPairing(entry, error?.message || 'No se pudo iniciar la vinculación.')
       } else {
         entry.error = error?.message || 'No se pudo iniciar el sub bot.'
@@ -985,6 +1201,7 @@ export class SubBotManager {
     const entry = this.pending.get(id)
     if (!entry) return false
     if (ownerAccountId !== undefined && entry.ownerAccountId !== ownerAccountId) return false
+    this.pairDiagnostic(entry, 'pairing-cancelled')
     entry.stopRequested = true
     this.clearAllTimers(entry)
     this.closeSocket(entry, 'Vinculación cancelada')

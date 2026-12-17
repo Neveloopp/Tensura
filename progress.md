@@ -144,3 +144,19 @@ Actualizado: 2026-12-16
 - El error no se origina en `ver.ts` ni en la caché local: WhatsApp no incluye `mediaKey` en el mensaje citado que recibe una sesión web-class; por eso la recuperación de `mediaLocation` no encuentra la clave.
 - `Browsers.android('Chrome')` de 7.2.3 ya activa `Platform.ANDROID`, pero stock enviaba `device: 'Desktop'` y trataba el tuple Android como `OTHER_WEB_CLIENT`; el parche alinea dispositivo, client type, platform ID y display con la configuración Android Companion confirmada.
 - Los sub bots existentes con `browser='ubuntu'` deben re-vincularse para adoptar Android; las sesiones antiguas sin campo `browser` ya usan Android. No se migraron sesiones ni se tocaron credenciales.
+
+## Etapa 12 — Diagnóstico seguro de vinculación (2026-12-17)
+- [x] Limpiar la configuración local de OpenCode: eliminar `wile`, `orbitx`, `orbix`, `cloudflare` y `ads`; conservar solo `amateus`, `tg1` y `tg2` sin modificar sus credenciales.
+- [x] Añadir registro seguro de etapas de vinculación en `core/subbots/manager.ts`: `connect`, `socket-created`, `pair-device`, `qr-ready`, `code-request-attempt/ok/error`, `creds-update` (solo booleanos), notificaciones `link_code_companion_reg` (solo `stage` y nombres de campos), `pair-success`, `pair-new-login`, `login-success`, `stream-error` (código/motivo), `connection-open`, `complete-pairing`, cierres 515/401 y `pairing-failed`/`cancelada`.
+- [x] Sanitizar los diagnósticos para no registrar teléfono, código de vinculación, QR, JIDs, tokens ni contenido de nodos; solo se emiten nombres de etapa/campo, booleanos y códigos.
+- [x] Añadir hitos del worker (`created`, cambios de estado con booleanos `hasCode`/`hasQr`, `hook-completed`, `timeout`, `shutdown`, `failed`) en `server/multiserver/remote-agent/pair-worker.ts` y `pair-exit` con duración/código/señal en `agent.ts`.
+- [x] Mejorar el mensaje de cierre 401 durante vinculación: ahora indica rechazo antes de completar (código 401 / motivo desconocido) en lugar de “La sesión fue cerrada desde WhatsApp.”; las sesiones ya vinculadas conservan su tratamiento.
+- [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), prueba local `pairing-diagnostics.test.mts` (identidad Android, normalización, errores, etapas y redacción) y `git diff --check`.
+- [ ] Commit, push y despliegue en `tg1` y `tg2` preservando `Sessions/`, `database/` y `.env`.
+- [ ] Solicitar un reintento de vinculación por código y analizar los logs de etapa para identificar si el fallo ocurre antes o después de `primary_hello`/`companion_finish`.
+- [ ] Tras una vinculación estable, validar en `120363431175089392@g.us`: `.ver` con vista única citada, stickers de álbum y aviso AFK citando multimedia.
+
+## Hallazgos etapa 12
+- Fallos recientes del 17 dic (14:07–14:12 UTC): cinco intentos `method=code`, duración 11–32 s, cierre 401 `Stream Errored (unknown)` antes de `pair-success`, sin 515; el último estado remanente es `pair-1797516482542-1e33fd99.json`.
+- La instalación de Baileys 7.2.3 ya contiene la corrección de `link_code_companion_reg` con `stage === 'primary_hello'` (PR #2872) y el issue #2832 fue cerrado; la causa del 401 propio queda pendiente de confirmar con las nuevas etapas.
+- `getPairingCodePlatform(['Chrome','Android','15'])` devuelve `id=1` y display `Chrome (Android)` tras el parche; la siguiente prueba debe confirmar si la notificación llega con `primary_hello` y si `companion_finish` se envía antes del 401.
