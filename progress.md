@@ -1,6 +1,6 @@
 # Progreso de correcciones Tensura
 
-Actualizado: 2026-12-16
+Actualizado: 2026-12-17
 
 ## Etapa 0 — Contexto y registro
 - [x] Guardar instrucciones permanentes en `AGENTS.md`.
@@ -171,6 +171,19 @@ Actualizado: 2026-12-16
 - [x] Verificar que los endpoints públicos responden 200 tras el despliegue: `https://tensura.raylais.cc.cd/health`, `/api/session`, `/panel` y `http://176.31.201.249:30010/health`; el `Error HTTP 520` no se reproduce y sigue pendiente reintentar la vinculación por código para capturar las etapas.
 - [ ] Siguiente paso: pedir al usuario reintentar la vinculación por código y revisar `pair-start`/`pair-output`/`pair-exit` para confirmar la causa del 401 `unknown`; luego ejecutar las pruebas reales pendientes en `120363431175089392@g.us`.
 
+## Etapa 14 — Vincular con Chrome web y reconectar con Android (2026-12-17)
+- [x] Añadir `chromeWebBrowser()` en `core/baileys.ts` (`Ubuntu`/`Chrome`, identidad web) y `subBotSocketBrowser()` en `core/subbots/manager.ts`: con credenciales sin registrar se usa Chrome web; al reconectar con `registered=true` se usa la identidad configurada del sub bot (Android Phone por defecto).
+- [x] En `index.ts`, `mainSessionBrowser()` usa Chrome web para una vinculación principal nueva y Android Phone para la sesión ya registrada (se conserva el marcador `ubuntu` legado).
+- [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), prueba local `pairing-diagnostics.test.mts` (incluye `Chrome (Ubuntu)`, `id=1` y cambio web→Android según `registered`) y `git diff --check`.
+- [x] Commit y push `aab27de` (`fix(pairing): use web Chrome for linking then switch to Android`); desplegado en `amateus` (vía `AUTO_UPDATE_REPO=1` + reinicio y restaurado a `0`), `tg1` y `tg2` (reinicio con `start.sh`); `/.git/refs/heads/main` = `aab27de` verificado en los tres.
+- [x] Verificar tras el despliegue: `https://tensura.raylais.cc.cd/health` y `http://176.31.201.249:30010/health` responden 200; main conectado como Android; 15 workers `running` (9 en `Tg 1`, 6 en `Tg2`) y los 9 en `error` permanente siguen retenidos; `Sessions/`, `database/` y `.env` intactos.
+- [ ] Solicitar un reintento de vinculación y confirmar en logs `socket-created browser=web-pairing registered=false`, luego `pair-success`/515 y reconexión `socket-created browser=android registered=true` hasta `complete-pairing-ok`.
+- [ ] Tras una vinculación estable, validar en `120363431175089392@g.us`: `.ver` con vista única citada, stickers de álbum y aviso AFK citando multimedia.
+
 ## Hallazgos etapa 13
 - La exportación completa de una sesión con miles de archivos pequeños bloquea la restauración secuencial del controlador; el nodo ya conserva `Sessions/SubBots/<sessionId>/creds.json` tras reiniciar, por lo que no hace falta reenviar la sesión para reiniciar en el mismo nodo.
 - Durante la restauración lenta, el panel mostró `Error HTTP 520` desde el dominio público; `/health`, `/api/session` y `/panel` respondían 200 minutos después, sin reinicio del proceso principal ni nuevos eventos `pair-start`, así que la vinculación no llegó a iniciarse en el nodo.
+
+## Hallazgos etapa 14
+- El intento fallido del 17 dic 15:06 UTC (`acc-b93f9483b1e89dca`) llegó a `pair-success` y recibió `stream:error code=516` ~2.3 s después; Baileys 7.2.3 mapea 516 a 401, que el manager mostraba como rechazo genérico. La cuenta ya había vinculado antes con `browser='ubuntu'`, mientras que los intentos con identidad Android fallan tras `pair-success`.
+- La vinculación con `Browsers.ubuntu('Chrome')` reporta `Chrome (Ubuntu)` con `id=1` en `getPairingCodePlatform`; al reiniciar tras el 515 con `creds.registered=true`, `subBotSocketBrowser()` devuelve `['Chrome','Android','15']` y el parche de identidad Android sigue activo.
