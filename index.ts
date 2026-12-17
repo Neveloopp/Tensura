@@ -9,7 +9,6 @@ import fs from 'fs'
 import path from 'path'
 import readline from 'readline'
 import {
-  Browsers,
   DisconnectReason,
   jidDecode,
   makeCacheableSignalKeyStore,
@@ -38,7 +37,7 @@ import { recordGroupMessage } from './core/groupActivity.ts'
 import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
-import { androidPhoneBrowser, resolveBaileysVersion } from './core/baileys.ts'
+import { androidPhoneBrowser, chromeWebBrowser, resolveBaileysVersion } from './core/baileys.ts'
 import { describePairingError } from './core/pairing.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
@@ -259,13 +258,12 @@ async function applyStoredAccountKeys(
 
 
 function mainSessionBrowser(registered: boolean) {
+  if (!registered) return chromeWebBrowser('Chrome')
   const marker = path.join(sessionDir, 'tensura-browser.json')
-  if (registered) {
-    try {
-      const saved = JSON.parse(fs.readFileSync(marker, 'utf8'))
-      if (saved?.browser === 'ubuntu') return Browsers.ubuntu('Chrome')
-    } catch {}
-  }
+  try {
+    const saved = JSON.parse(fs.readFileSync(marker, 'utf8'))
+    if (saved?.browser === 'ubuntu') return chromeWebBrowser('Chrome')
+  } catch {}
   return androidPhoneBrowser('Chrome')
 }
 

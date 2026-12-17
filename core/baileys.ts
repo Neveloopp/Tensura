@@ -1,12 +1,18 @@
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
+import { Browsers, fetchLatestWaWebVersion } from '@whiskeysockets/baileys'
 
 export const BAILEYS_WA_VERSION: [number, number, number] = [2, 3000, 1057510314]
 export const BAILEYS_PACKAGE_VERSION = '7.2.3'
 
 export function androidPhoneBrowser(browser = 'Chrome'): [string, string, string] {
   return [browser, 'Android', '15']
+}
+
+// WhatsApp acepta la vinculación con identidad de escritorio; después del
+// reinicio se reconecta con Android Phone para conservar vistas únicas.
+export function chromeWebBrowser(browser = 'Chrome'): [string, string, string] {
+  return Browsers.ubuntu(browser)
 }
 
 export function installedBaileysVersion(): string {

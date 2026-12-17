@@ -24,7 +24,7 @@ import { rememberViewOnce } from '../viewOnce.ts'
 import { rememberQuotedMedia } from '../mediaCache.ts'
 import { claimIncoming, shouldProcessIncoming } from '../incoming.ts'
 import { invalidateGroupMeta, isGroupJid, jidNumber, normalizeJid } from '../utils.ts'
-import { androidPhoneBrowser, resolveBaileysVersion } from '../baileys.ts'
+import { androidPhoneBrowser, chromeWebBrowser, resolveBaileysVersion } from '../baileys.ts'
 import { describePairingError } from '../pairing.ts'
 import { mainBotIsInGroup } from './mainGroups.ts'
 import {
@@ -56,6 +56,15 @@ function subBotBrowser(browser?: SubBotBrowser) {
 
 function defaultPairingBrowser(): SubBotBrowser {
   return normalizeSubBotBrowser(process.env.SUBBOT_BROWSER) || 'android'
+}
+
+// La vinculación usa Chrome web; al reconectar con credenciales registradas
+// se adopta la identidad configurada (Android Phone por defecto).
+export function subBotSocketBrowser(
+  registered: boolean,
+  browser?: SubBotBrowser
+): [string, string, string] {
+  return registered ? subBotBrowser(browser) : chromeWebBrowser('Chrome')
 }
 
 const SUPERVISOR_ENABLED = !/^(0|false|no|off)$/i.test(
@@ -1012,12 +1021,13 @@ export class SubBotManager {
 
     try {
       const { state, saveCreds } = await useMultiFileAuthState(entry.sessionDir)
+      const registered = Boolean(state.creds.registered)
       const version = await this.baileysVersion()
       const sock: any = makeWASocket({
         version,
         logger,
         printQRInTerminal: false,
-        browser: subBotBrowser(entry.browser),
+        browser: subBotSocketBrowser(registered, entry.browser),
         auth: {
           creds: state.creds,
           keys: makeCacheableSignalKeyStore(state.keys, logger),
@@ -1030,7 +1040,8 @@ export class SubBotManager {
       entry.sock = sock
       if (!entry.paired) {
         this.pairDiagnostic(entry, 'socket-created', {
-          browser: entry.browser,
+          browser: registered ? entry.browser : 'web-pairing',
+          registered,
           version: version.join('.'),
         })
       }
