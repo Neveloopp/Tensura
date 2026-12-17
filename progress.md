@@ -166,8 +166,10 @@ Actualizado: 2026-12-16
 - [x] Añadir ruta rápida en `MultiServerController.restartOnCurrent`: intentar `POST /assign` con el registro y la sesión local ya existente en el nodo (sin transferir la sesión); si el nodo no tiene la sesión, conservar el flujo anterior de exportación/sincronización como respaldo.
 - [x] Extraer `buildAssignEnv` para compartir la normalización de variables entre la asignación normal y la restauración rápida; resetear `restartAttempts`/`nextRestartAt`/`lastError` al completar la restauración.
 - [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), prueba local `pairing-diagnostics.test.mts` y `git diff --check`.
-- [ ] Commit, push y despliegue en `amateus` (y verificar `tg1`/`tg2` con el código nuevo); confirmar que los 14 sub bots en `exited` vuelven a `running` y que los 9 en `error` permanente siguen retenidos.
-- [ ] Revisar el error HTTP 520 reportado en el panel: el dominio y `/health` respondieron 200 tras el incidente; reintentar la vinculación por código cuando el controlador esté actualizado y analizar las etapas capturadas.
+- [x] Commit, push y despliegue en `amateus` (`a9f7c4f`): actualización vía `AUTO_UPDATE_REPO=1` + reinicio y restauración de `AUTO_UPDATE_REPO=0`; `Sessions/`, `database/` y `.env` intactos.
+- [x] Confirmar restauración: los 14 sub bots en `exited` volvieron a `running` en ~30 s usando la sesión local del nodo (9 en `Tg 1`, 6 en `Tg2`); los 9 en `error` permanente siguen retenidos con `held` y sin reintentos.
+- [x] Verificar que los endpoints públicos responden 200 tras el despliegue: `https://tensura.raylais.cc.cd/health`, `/api/session`, `/panel` y `http://176.31.201.249:30010/health`; el `Error HTTP 520` no se reproduce y sigue pendiente reintentar la vinculación por código para capturar las etapas.
+- [ ] Siguiente paso: pedir al usuario reintentar la vinculación por código y revisar `pair-start`/`pair-output`/`pair-exit` para confirmar la causa del 401 `unknown`; luego ejecutar las pruebas reales pendientes en `120363431175089392@g.us`.
 
 ## Hallazgos etapa 13
 - La exportación completa de una sesión con miles de archivos pequeños bloquea la restauración secuencial del controlador; el nodo ya conserva `Sessions/SubBots/<sessionId>/creds.json` tras reiniciar, por lo que no hace falta reenviar la sesión para reiniciar en el mismo nodo.
