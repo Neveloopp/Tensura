@@ -886,7 +886,77 @@ export class MultiServerController {
     return Number.isFinite(age) && age < this.options.moveCooldownMs
   }
 
+  private buildAssignEnv(env?: Record<string, string>): Record<string, string> {
+    const next = normalizeEnv(env)
+    for (const key of SUBBOT_SHARED_ENV_KEYS) delete next[key]
+    Object.assign(next, this.sharedEnv)
+    if (!next.RAYLAIS_API_KEY && process.env.RAYLAIS_API_KEY) {
+      next.RAYLAIS_API_KEY = process.env.RAYLAIS_API_KEY
+    }
+    return next
+  }
+
+  private async restoreOnNodeFromLocalSession(
+    assignment: Assignment,
+    runtime: NodeRuntime
+  ): Promise<boolean> {
+    const record = await subBotStore.get(assignment.botId).catch(() => null)
+    if (!record?.enabled || !record.sessionId) return false
+    try {
+      await this.prepareLocalBot(assignment.botId)
+      const env = this.buildAssignEnv(assignment.env)
+      const name =
+        String(assignment.name || record.name || assignment.botId).trim().slice(0, 80) ||
+        assignment.botId
+      const response = await this.agentRequest(runtime.config, 'POST', '/assign', {
+        botId: assignment.botId,
+        name,
+        env,
+        record,
+      })
+      const bots = Array.isArray(response?.state?.bots) ? response.state.bots : []
+      const bot = bots.find((item: any) => item.botId === assignment.botId)
+      if (!bot) return false
+      this.localStopped.add(assignment.botId)
+      if (response.state) this.applyState(runtime, response.state)
+      const current = multiServerStore.getAssignment(assignment.botId)
+      if (current) {
+        multiServerStore.saveAssignment({
+          ...current,
+          restartAttempts: 0,
+          nextRestartAt: null,
+          lastError: null,
+          updatedAt: new Date().toISOString(),
+        })
+      }
+      return true
+    } catch (error) {
+      logEvent('warn', {
+        scope: 'controller',
+        event: 'restore-node-session-failed',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message:
+          'No se pudo restaurar con la sesión local del nodo; se intentará sincronizar la sesión.',
+        error,
+      })
+      return false
+    }
+  }
+
   private async restartOnCurrent(assignment: Assignment, runtime: NodeRuntime): Promise<boolean> {
+    if (await this.restoreOnNodeFromLocalSession(assignment, runtime)) {
+      logEvent('info', {
+        scope: 'controller',
+        event: 'restart-same-node',
+        nodeId: runtime.config.id,
+        nodeName: runtime.config.name,
+        botId: assignment.botId,
+        message: 'Sub bot reiniciado en el mismo nodo con su sesión local.',
+      })
+      return true
+    }
     const nodeLocal = assignment.sessionMode === 'node'
     if (!nodeLocal) {
       const exported = await this.exportAssignmentSession(assignment)
@@ -1528,12 +1598,7 @@ export class MultiServerController {
 
   private async assignBotInternal(input: AssignBotInput, botId: string): Promise<Assignment> {
     this.heldAssignments.delete(botId)
-    const env = normalizeEnv(input.env)
-    for (const key of SUBBOT_SHARED_ENV_KEYS) delete env[key]
-    Object.assign(env, this.sharedEnv)
-    if (!env.RAYLAIS_API_KEY && process.env.RAYLAIS_API_KEY) {
-      env.RAYLAIS_API_KEY = process.env.RAYLAIS_API_KEY
-    }
+    const env = this.buildAssignEnv(input.env)
     const existing = multiServerStore.getAssignment(botId)
     const nodeLocal = existing?.sessionMode === 'node' || input.sessionMode === 'node' || Boolean(input.remoteSession)
     if (existing?.sessionMode === 'node' && input.nodeId && input.nodeId !== existing.nodeId) {

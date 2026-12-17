@@ -160,3 +160,15 @@ Actualizado: 2026-12-16
 - Fallos recientes del 17 dic (14:07–14:12 UTC): cinco intentos `method=code`, duración 11–32 s, cierre 401 `Stream Errored (unknown)` antes de `pair-success`, sin 515; el último estado remanente es `pair-1797516482542-1e33fd99.json`.
 - La instalación de Baileys 7.2.3 ya contiene la corrección de `link_code_companion_reg` con `stage === 'primary_hello'` (PR #2872) y el issue #2832 fue cerrado; la causa del 401 propio queda pendiente de confirmar con las nuevas etapas.
 - `getPairingCodePlatform(['Chrome','Android','15'])` devuelve `id=1` y display `Chrome (Android)` tras el parche; la siguiente prueba debe confirmar si la notificación llega con `primary_hello` y si `companion_finish` se envía antes del 401.
+
+## Etapa 13 — Restauración rápida de workers tras reiniciar nodos (2026-12-17)
+- [x] Diagnosticar la lentitud de restauración en `tg1`/`tg2` tras el reinicio: las sesiones contienen miles de archivos `device-list-*`; el controlador exportaba y reenviaba la sesión completa en cada reinicio del mismo nodo, tardando minutos por sub bot y dejando 14 asignaciones en `exited`.
+- [x] Añadir ruta rápida en `MultiServerController.restartOnCurrent`: intentar `POST /assign` con el registro y la sesión local ya existente en el nodo (sin transferir la sesión); si el nodo no tiene la sesión, conservar el flujo anterior de exportación/sincronización como respaldo.
+- [x] Extraer `buildAssignEnv` para compartir la normalización de variables entre la asignación normal y la restauración rápida; resetear `restartAttempts`/`nextRestartAt`/`lastError` al completar la restauración.
+- [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), prueba local `pairing-diagnostics.test.mts` y `git diff --check`.
+- [ ] Commit, push y despliegue en `amateus` (y verificar `tg1`/`tg2` con el código nuevo); confirmar que los 14 sub bots en `exited` vuelven a `running` y que los 9 en `error` permanente siguen retenidos.
+- [ ] Revisar el error HTTP 520 reportado en el panel: el dominio y `/health` respondieron 200 tras el incidente; reintentar la vinculación por código cuando el controlador esté actualizado y analizar las etapas capturadas.
+
+## Hallazgos etapa 13
+- La exportación completa de una sesión con miles de archivos pequeños bloquea la restauración secuencial del controlador; el nodo ya conserva `Sessions/SubBots/<sessionId>/creds.json` tras reiniciar, por lo que no hace falta reenviar la sesión para reiniciar en el mismo nodo.
+- Durante la restauración lenta, el panel mostró `Error HTTP 520` desde el dominio público; `/health`, `/api/session` y `/panel` respondían 200 minutos después, sin reinicio del proceso principal ni nuevos eventos `pair-start`, así que la vinculación no llegó a iniciarse en el nodo.

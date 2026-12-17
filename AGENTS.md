@@ -31,6 +31,7 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
+- Etapa 13 (2026-12-17): restauración rápida de sub bots en el mismo nodo usando la sesión local del nodo (`restoreOnNodeFromLocalSession`) tras detectar que la sincronización completa de sesiones con miles de archivos tardaba minutos por sub bot; pendiente desplegar en `amateus` y verificar workers.
 - Etapa 12 (2026-12-17): diagnóstico seguro de etapas de vinculación en manager/worker/agente y mensaje específico para cierre 401 durante vinculación; MCPs no usados (`wile`, `orbitx`, `orbix`, `cloudflare`, `ads`) eliminados de la configuración local. Desplegado `5c4e0fb` en `tg1` y `tg2`; pendiente reintentar vinculación para analizar las etapas capturadas.
 - Commit desplegado (código): `3987430` (`fix(subbots): use Android Phone identity for view-once`) en `amateus`, `tg1` y `tg2`; parche de identidad Android aplicado en los tres nodos, `AUTO_UPDATE_REPO=0` restaurado en `amateus` y `start.sh` de `tg1`/`tg2` sin cambios.
 - Etapa anterior: `6a78529` actualizó Baileys a `7.2.3`, pidió códigos tras `qr`/`pair-device` y añadió `browser` por sub bot; `tensura:test status` confirma `baileys.version=7.2.3`.
