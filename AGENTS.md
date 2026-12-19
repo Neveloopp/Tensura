@@ -3,7 +3,7 @@
 ## Objetivo actual
 Corregir y probar en producción, sin perder sesiones ni datos:
 
-1. `.ver`: en sub bots, WhatsApp no entrega `mediaKey` de vistas únicas a sesiones web; se vincula con Chrome web y se reconecta con Android Phone (`aab27de`). Falta confirmar una re-vinculación estable y probar una vista única citada real.
+1. `.ver`: en sub bots, WhatsApp no entrega `mediaKey` de vistas únicas a sesiones web; se vincula con Chrome web y se reconecta con Android Phone (`aab27de`). El principal quedó pendiente de revincular: `93b51bb` ya muestra el código de 8 dígitos en la consola de `amateus`; falta que el usuario lo ingrese y confirmar `pair-success` → Android → `connection-open`, y luego probar una vista única citada real.
 2. `.s` (stickers): al responder a un álbum debe convertir todas sus imágenes/videos en stickers, no pedir una sola imagen/video.
 3. `.afk`:
    - Al responder a un mensaje del usuario AFK debe avisar que está ausente.
@@ -31,6 +31,7 @@ Corregir y probar en producción, sin perder sesiones ni datos:
 - Restaurar cualquier variable/CMD temporal de despliegue (`CMD_RUN`, `AUTO_UPDATE_REPO=0`) y eliminar scripts temporales.
 
 ## Historial reciente
+- Etapa 15 (2026-12-19): recuperación automática del principal ante 401/403 (`session-invalid` → borrar solo sesión principal → reintentar con Chrome web y código) y corrección de la entrega del código: las guardas con `sock.user?.id` descartaban el código porque Baileys asigna `creds.me` durante `requestPairingCode()`; ahora se usa `registered` y se limpia `me`/`pairingCode` pendiente al iniciar una conexión sin registrar (`core/pairing.ts`, `clearPendingPairingCreds`). Desplegado `93b51bb` en `amateus` (log `pairing-code` confirmado a las 16:33:51 UTC; `AUTO_UPDATE_REPO=0` restaurado). Pendiente: usuario ingresa el código de la consola → verificar `pair-success`/515/Android/`connection-open` → pruebas reales en `120363431175089392@g.us`; desplegar `db555c9`/`93b51bb` en `tg1`/`tg2` tras vincular.
 - Etapa 14 (2026-12-17): vinculación con identidad Chrome web (`Ubuntu`/`Chrome`) y reconexión automática a Android Phone cuando las credenciales ya están registradas (`subBotSocketBrowser` y `mainSessionBrowser`); desplegado `aab27de` en `amateus`, `tg1` y `tg2` (`AUTO_UPDATE_REPO=0` restaurado), main conectado y 15 workers `running` (9 + 6) con 9 retenidos. Pendiente reintento de vinculación y pruebas reales en el grupo de pruebas.
 - Etapa 13 (2026-12-17): restauración rápida de sub bots en el mismo nodo usando la sesión local del nodo (`restoreOnNodeFromLocalSession`) tras detectar que la sincronización completa de sesiones con miles de archivos tardaba minutos por sub bot; desplegado `a9f7c4f` en `amateus` y verificados 15 workers `running` (9 en `Tg 1`, 6 en `Tg2`) con los 9 `error` permanente retenidos.
 - Etapa 12 (2026-12-17): diagnóstico seguro de etapas de vinculación en manager/worker/agente y mensaje específico para cierre 401 durante vinculación; MCPs no usados (`wile`, `orbitx`, `orbix`, `cloudflare`, `ads`) eliminados de la configuración local. Desplegado `5c4e0fb` en `tg1` y `tg2`; pendiente reintentar vinculación para analizar las etapas capturadas.

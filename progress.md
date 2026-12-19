@@ -187,3 +187,21 @@ Actualizado: 2026-12-17
 ## Hallazgos etapa 14
 - El intento fallido del 17 dic 15:06 UTC (`acc-b93f9483b1e89dca`) llegó a `pair-success` y recibió `stream:error code=516` ~2.3 s después; Baileys 7.2.3 mapea 516 a 401, que el manager mostraba como rechazo genérico. La cuenta ya había vinculado antes con `browser='ubuntu'`, mientras que los intentos con identidad Android fallan tras `pair-success`.
 - La vinculación con `Browsers.ubuntu('Chrome')` reporta `Chrome (Ubuntu)` con `id=1` en `getPairingCodePlatform`; al reiniciar tras el 515 con `creds.registered=true`, `subBotSocketBrowser()` devuelve `['Chrome','Android','15']` y el parche de identidad Android sigue activo.
+
+## Etapa 15 — Recuperación automática de sesión principal y entrega del código (2026-12-19)
+- [x] Diagnosticar con logs reales: el principal quedó offline porque las credenciales antiguas con `registered=true` recibían 401 `device_removed` y el proceso hacía `process.exit(1)` sin volver a pedir vínculo.
+- [x] Añadir `phoneFromCreds()` y `clearPendingPairingCreds()` en `core/pairing.ts`; `cleanupIncompleteSession()` devuelve la pista del teléfono antes de borrar una sesión sin registrar y `connectionOptions(phoneHint)` retoma el modo código.
+- [x] En `index.ts`, ante cierre 401/403 de una sesión registrada: extraer el teléfono de `creds.me`, borrar solo la sesión principal inválida y reintentar con Chrome web y código (o QR si `WA_CONNECTION_METHOD=qr`) sin salir del proceso; `pairingFailed` limpia la sesión incompleta y reintenta en 15 s. Eventos seguros añadidos: `pairing-start`, `pairing-ready`, `pairing-code-request`, `pairing-code`, `pairing-code-failed`, `pairing-failed`, `pairing-restart`, `session-reset`.
+- [x] Corregir la causa raíz de que el código nunca se mostrara: Baileys rellena `creds.me` durante `requestPairingCode()` aunque `registered` siga en `false`; las guardas basadas en `sock.user?.id` descartaban el código tras generarlo y bloqueaban pedirlo en reconexiones. Ahora las guardas usan `registered` y se limpia el estado pendiente `me`/`pairingCode` al iniciar cada conexión sin registrar.
+- [x] Pasar typecheck backend (`tsc -p /data/data/com.termux/files/usr/tmp/opencode/tsconfig.tensura.json --noEmit`), `pairing-diagnostics.test.mts` (incluye `phoneFromCreds` y `clearPendingPairingCreds`) y `git diff --check`.
+- [x] Commit y push `db555c9` (`fix(pairing): auto-relink invalid main session with code`) y `93b51bb` (`fix(pairing): deliver main pairing code with pending creds`).
+- [x] Desplegar `93b51bb` en `amateus` con `AUTO_UPDATE_REPO=1` + reinicio, verificar SHA `93b51bb47498` y restaurar `AUTO_UPDATE_REPO=0`; `Sessions/`, `database/` y `.env` preservados (solo se regeneró la sesión principal inválida).
+- [x] Verificar en logs de `amateus` (16:33:50–51 UTC): `connecting` → `pairing-start` (Chrome web) → `pairing-ready` → `pairing-code-request` → `pairing-code`; el código de 8 dígitos se imprime solo en la consola del servidor y no queda en los logs de eventos.
+- [ ] Usuario ingresa el código en WhatsApp (Dispositivos vinculados → Vincular con número de teléfono); si expira, el bot reconecta cada ~160 s y muestra un código nuevo en consola.
+- [ ] Confirmar en logs `pair-success` → cierre 515 → reconexión con identidad Android Phone → `connection-open`, y ejecutar las pruebas reales pendientes en `120363431175089392@g.us`.
+- [ ] Desplegar `db555c9`/`93b51bb` en `tg1` y `tg2` cuando termine la vinculación principal (cambios aditivos en `core/pairing.ts`; el flujo de subbots no se modificó en esta etapa).
+
+## Hallazgos etapa 15
+- El guard `sock.user?.id` era incorrecto para el flujo de vinculación: `requestPairingCode()` asigna `creds.me` antes de que WhatsApp confirme el vínculo, por lo que la promesa resolvía con el código y acto seguido se descartaba sin imprimirlo; además `creds.me` quedaba persistido y bloqueaba nuevos intentos.
+- `useMultiFileAuthState` guarda `pairingCode`/`me` pendientes al recibir `creds.update`; limpiarlos al inicio de una conexión sin registrar evita que Baileys trate la conexión como pendiente de un código viejo.
+- El cierre 408 tras ~160 s sin vincular es esperable; con la limpieza y las guardas corregidas, cada reconexión solicita e imprime automáticamente un código nuevo.
