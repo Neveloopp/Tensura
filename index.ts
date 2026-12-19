@@ -38,7 +38,7 @@ import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { androidPhoneBrowser, chromeWebBrowser, resolveBaileysVersion } from './core/baileys.ts'
-import { describePairingError } from './core/pairing.ts'
+import { describePairingError, phoneFromCreds } from './core/pairing.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
 import { subBotStore } from './core/subbots/store.ts'
@@ -141,21 +141,42 @@ async function askPhone() {
   }
 }
 
-function cleanupIncompleteSession() {
+function cleanupIncompleteSession(): string {
   const credsFile = path.join(sessionDir, 'creds.json')
-  if (!fs.existsSync(credsFile)) return false
+  if (!fs.existsSync(credsFile)) return ''
 
+  let phone = ''
   try {
     const creds = JSON.parse(fs.readFileSync(credsFile, 'utf8'))
-    if (creds?.registered) return false
+    if (creds?.registered) return ''
+    phone = phoneFromCreds(creds)
 
     console.log(chalk.yellow('Vinculación anterior sin terminar. Eliminando la sesión para generar un vínculo nuevo...'))
     fs.rmSync(sessionDir, { recursive: true, force: true })
-    return true
+    return phone
   } catch (error: any) {
     console.log(chalk.yellow(`Sesión incompleta o dañada. Eliminándola: ${error?.message || error}`))
-    fs.rmSync(sessionDir, { recursive: true, force: true })
-    return true
+    try {
+      fs.rmSync(sessionDir, { recursive: true, force: true })
+    } catch {}
+    return phone
+  }
+}
+
+function readMainCredsPhone(): string {
+  try {
+    const creds = JSON.parse(fs.readFileSync(path.join(sessionDir, 'creds.json'), 'utf8'))
+    return phoneFromCreds(creds)
+  } catch {
+    return ''
+  }
+}
+
+function envMainPhone(): string {
+  try {
+    return normalizePhone(String(process.env.WA_PHONE_NUMBER || ''))
+  } catch {
+    return ''
   }
 }
 
@@ -170,7 +191,7 @@ function hasRegisteredSession() {
   }
 }
 
-async function connectionOptions() {
+async function connectionOptions(phoneHint = '') {
   const method = String(process.env.WA_CONNECTION_METHOD || '').trim().toLowerCase()
   const phone = String(process.env.WA_PHONE_NUMBER || '').trim()
   const hasSession = hasRegisteredSession()
@@ -191,6 +212,10 @@ async function connectionOptions() {
     }
     return { code: true, phone: number }
   }
+
+  // Si había una vinculación por código a medias, se retoma por código con el
+  // mismo número en lugar de obligar a elegir de nuevo en la consola.
+  if (phoneHint) return { code: true, phone: phoneHint }
 
   banner()
   console.log(
@@ -298,7 +323,32 @@ async function startBot() {
     trackOutgoingMessages(sock)
     patchAudioStickerProtocol()
 
-    sock.ev.on('creds.update', saveCreds)
+    if (!registered) {
+      logEvent('info', {
+        scope: 'main',
+        event: 'pairing-start',
+        message:
+          useCode && phoneNumber
+            ? 'Vinculación principal por código con Chrome web.'
+            : 'Vinculación principal por QR con Chrome web.',
+      })
+    }
+
+    let registeredSeen = registered
+    sock.ev.on('creds.update', async () => {
+      try {
+        await saveCreds()
+      } catch {}
+      const nowRegistered = Boolean(state.creds.registered)
+      if (!registeredSeen && nowRegistered) {
+        registeredSeen = true
+        logEvent('info', {
+          scope: 'main',
+          event: 'pair-success',
+          message: 'Vinculación principal completada; se reconectará con identidad Android Phone.',
+        })
+      }
+    })
 
     let codeRequested = false
     let codeInFlight = false
@@ -318,6 +368,11 @@ async function startBot() {
           return
         }
         try {
+          logEvent('info', {
+            scope: 'main',
+            event: 'pairing-code-request',
+            message: `Solicitando código de vinculación (intento ${attempt}).`,
+          })
           const code = await sock.requestPairingCode(phoneNumber)
           codeInFlight = false
           if ((global as any).sock !== sock || sock.user?.id) return
@@ -326,7 +381,7 @@ async function startBot() {
           logEvent('info', {
             scope: 'main',
             event: 'pairing-code',
-            message: String(pretty),
+            message: 'Código de vinculación de 8 dígitos generado; revísalo en la consola del servidor.',
           })
           console.log(chalk.bgMagenta.white.bold('\n  CÓDIGO DE VINCULACIÓN  '), chalk.bold.white(pretty), '\n')
           console.log(
@@ -359,10 +414,16 @@ async function startBot() {
     }
 
     if (useCode && !registered && phoneNumber) {
+      let qrNotified = false
       pairingTimer = setTimeout(() => {
         pairingTimer = null
         if (codeRequested || codeInFlight || codeFailed) return
         if ((global as any).sock !== sock || sock.user?.id) return
+        logEvent('warn', {
+          scope: 'main',
+          event: 'pairing-waiting',
+          message: 'WhatsApp aún no envió la solicitud de vinculación; esperando para generar el código.',
+        })
         console.log(
           chalk.yellow('  WhatsApp aún no envió la solicitud de vinculación. Esperando para generar el código...')
         )
@@ -370,6 +431,14 @@ async function startBot() {
       pairingTimer.unref?.()
       sock.ev.on('connection.update', (update: any) => {
         if (update?.qr && useCode && !registered && phoneNumber) {
+          if (!qrNotified) {
+            qrNotified = true
+            logEvent('info', {
+              scope: 'main',
+              event: 'pairing-ready',
+              message: 'WhatsApp listo para vincular; solicitando código de 8 dígitos.',
+            })
+          }
           void requestMainPairingCode()
         }
       })
@@ -523,11 +592,17 @@ async function startBot() {
         })
 
         if (pairingFailed) {
-          console.log(chalk.red('\nWhatsApp rechazó la vinculación. Se eliminó la sesión incompleta; vuelve a iniciar Tensura para generar un código nuevo.'))
+          logEvent('warn', {
+            scope: 'main',
+            event: 'pairing-failed',
+            message: 'WhatsApp rechazó la vinculación; se eliminará la sesión incompleta y se reintentará en unos segundos.',
+          })
+          console.log(chalk.red('\nWhatsApp rechazó la vinculación. Se eliminará la sesión incompleta y se generará un código nuevo en unos segundos...'))
           try {
             fs.rmSync(sessionDir, { recursive: true, force: true })
           } catch {}
-          process.exit(1)
+          setTimeout(() => void startBot(), 15_000)
+          return
         }
 
         if ([DisconnectReason.loggedOut, DisconnectReason.forbidden].includes(reason)) {
@@ -536,8 +611,43 @@ async function startBot() {
             event: 'session-invalid',
             message: 'Sesión cerrada o inválida. Se requiere volver a vincular.',
           })
-          console.log(chalk.red('Sesión cerrada o inválida. Borra la carpeta de sesión y vuelve a vincular.'))
-          process.exit(1)
+          if (registered) {
+            const savedPhone = readMainCredsPhone()
+            try {
+              fs.rmSync(sessionDir, { recursive: true, force: true })
+            } catch {}
+            const method = String(process.env.WA_CONNECTION_METHOD || '').trim().toLowerCase()
+            const phone = envMainPhone() || savedPhone
+            useCode = method !== 'qr' && Boolean(phone)
+            phoneNumber = useCode ? phone : ''
+            logEvent('warn', {
+              scope: 'main',
+              event: 'session-reset',
+              message: useCode
+                ? 'Sesión principal inválida eliminada; se solicitará un código de vinculación con Chrome web.'
+                : 'Sesión principal inválida eliminada; se generará un código QR con Chrome web.',
+            })
+            console.log(
+              chalk.yellow(
+                useCode
+                  ? 'Sesión inválida eliminada. Se generará un código de vinculación nuevo con Chrome web en 3 segundos...'
+                  : 'Sesión inválida eliminada. Se generará un código QR nuevo con Chrome web en 3 segundos...'
+              )
+            )
+            setTimeout(() => void startBot(), 3000)
+            return
+          }
+          // Sin sesión registrada: se descarta el intento y se vuelve a pedir el vínculo.
+          try {
+            fs.rmSync(sessionDir, { recursive: true, force: true })
+          } catch {}
+          logEvent('warn', {
+            scope: 'main',
+            event: 'session-reset',
+            message: 'Vinculación sin completar; se reiniciará el proceso de vinculación en unos segundos.',
+          })
+          setTimeout(() => void startBot(), 15_000)
+          return
         }
 
         if (reason === DisconnectReason.badSession) {
@@ -562,6 +672,13 @@ async function startBot() {
           return
         }
 
+        if (reason === 515) {
+          logEvent('info', {
+            scope: 'main',
+            event: 'pairing-restart',
+            message: 'Vinculación completada; WhatsApp pidió reiniciar la conexión para reconectar con Android Phone.',
+          })
+        }
         console.log(chalk.yellow('Conexión perdida. Reconectando en 3 segundos...'))
         logEvent('info', { scope: 'main', event: 'reconnect', message: 'Reconectando en 3 segundos.' })
         setTimeout(() => void startBot(), 3000)
@@ -748,10 +865,10 @@ installConsoleFilter()
 ;(async () => {
   banner()
   initDB()
-  cleanupIncompleteSession()
+  const pendingPairingPhone = cleanupIncompleteSession()
   const commandsPromise = seeCommands()
 
-  const options = await connectionOptions()
+  const options = await connectionOptions(pendingPairingPhone)
   useCode = options.code
   phoneNumber = options.phone
 

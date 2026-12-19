@@ -4,6 +4,16 @@ export type PairingErrorInfo = {
   message: string
 }
 
+// Extrae el número vinculado desde creds.json (me.id suele venir como
+// "<numero>:<dispositivo>@s.whatsapp.net") para poder re-vincular por código
+// sin pedir de nuevo el número cuando la sesión principal queda inválida.
+export function phoneFromCreds(creds: unknown): string {
+  const me = (creds as any)?.me
+  const raw = String(me?.id || me?.lid || '').split('@')[0].split(':')[0]
+  const digits = raw.replace(/\D/g, '')
+  return digits.length >= 7 && digits.length <= 15 ? digits : ''
+}
+
 export function describePairingError(error: unknown): PairingErrorInfo {
   const input = error as any
   const statusCode = Number(
