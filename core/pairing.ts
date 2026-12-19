@@ -14,6 +14,24 @@ export function phoneFromCreds(creds: unknown): string {
   return digits.length >= 7 && digits.length <= 15 ? digits : ''
 }
 
+// Baileys guarda `me` y `pairingCode` en creds mientras se vincula por código,
+// aunque `registered` siga en false. Al iniciar una conexión nueva hay que
+// limpiar ese estado pendiente para no confundirlo con una sesión vinculada.
+export function clearPendingPairingCreds(creds: unknown): boolean {
+  const target = creds as any
+  if (!target || target.registered) return false
+  let changed = false
+  if (Object.prototype.hasOwnProperty.call(target, 'pairingCode')) {
+    delete target.pairingCode
+    changed = true
+  }
+  if (target.me) {
+    delete target.me
+    changed = true
+  }
+  return changed
+}
+
 export function describePairingError(error: unknown): PairingErrorInfo {
   const input = error as any
   const statusCode = Number(

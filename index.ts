@@ -38,7 +38,7 @@ import { isSilenced } from './core/moderation.ts'
 import { startGroupScheduler } from './core/scheduler.ts'
 import { patchAudioStickerProtocol } from './core/audioSticker.ts'
 import { androidPhoneBrowser, chromeWebBrowser, resolveBaileysVersion } from './core/baileys.ts'
-import { describePairingError, phoneFromCreds } from './core/pairing.ts'
+import { clearPendingPairingCreds, describePairingError, phoneFromCreds } from './core/pairing.ts'
 import { setBeforeRestart, startProjectWatcher } from './core/system/sync.ts'
 import { subBotManager } from './core/subbots/manager.ts'
 import { subBotStore } from './core/subbots/store.ts'
@@ -301,6 +301,11 @@ async function startBot() {
     fs.mkdirSync(sessionDir, { recursive: true })
     const { state, saveCreds } = await useMultiFileAuthState(sessionDir)
     const version = await resolveBaileysVersion()
+    if (clearPendingPairingCreds(state.creds)) {
+      try {
+        await saveCreds()
+      } catch {}
+    }
     const registered = Boolean(state.creds.registered)
     let pairingTimer: any = null
 
@@ -353,9 +358,13 @@ async function startBot() {
     let codeRequested = false
     let codeInFlight = false
     let codeFailed = false
+    // Durante la vinculación por código Baileys rellena `creds.me` antes de
+    // que la cuenta esté registrada. Solo `registered` indica vínculo real.
+    const mainRegistered = () =>
+      Boolean(registered || state.creds.registered || sock.authState?.creds?.registered)
     const requestMainPairingCode = async () => {
-      if (!useCode || registered || !phoneNumber || codeRequested || codeInFlight || codeFailed) return
-      if ((global as any).sock !== sock || sock.user?.id) return
+      if (!useCode || !phoneNumber || codeRequested || codeInFlight || codeFailed) return
+      if ((global as any).sock !== sock || mainRegistered()) return
       if (pairingTimer) {
         clearTimeout(pairingTimer)
         pairingTimer = null
@@ -363,7 +372,7 @@ async function startBot() {
       codeInFlight = true
       let lastError: unknown = null
       for (let attempt = 1; attempt <= 3; attempt += 1) {
-        if ((global as any).sock !== sock || sock.user?.id) {
+        if ((global as any).sock !== sock || mainRegistered()) {
           codeInFlight = false
           return
         }
@@ -375,7 +384,7 @@ async function startBot() {
           })
           const code = await sock.requestPairingCode(phoneNumber)
           codeInFlight = false
-          if ((global as any).sock !== sock || sock.user?.id) return
+          if ((global as any).sock !== sock || mainRegistered()) return
           codeRequested = true
           const pretty = String(code || '').match(/.{1,4}/g)?.join('-') || code
           logEvent('info', {
@@ -393,7 +402,7 @@ async function startBot() {
           return
         } catch (error: any) {
           lastError = error
-          if ((global as any).sock !== sock || sock.user?.id) {
+          if ((global as any).sock !== sock || mainRegistered()) {
             codeInFlight = false
             return
           }
@@ -418,7 +427,7 @@ async function startBot() {
       pairingTimer = setTimeout(() => {
         pairingTimer = null
         if (codeRequested || codeInFlight || codeFailed) return
-        if ((global as any).sock !== sock || sock.user?.id) return
+        if ((global as any).sock !== sock || mainRegistered()) return
         logEvent('warn', {
           scope: 'main',
           event: 'pairing-waiting',
@@ -430,7 +439,7 @@ async function startBot() {
       }, 20_000)
       pairingTimer.unref?.()
       sock.ev.on('connection.update', (update: any) => {
-        if (update?.qr && useCode && !registered && phoneNumber) {
+        if (update?.qr && useCode && !registered && phoneNumber && !mainRegistered()) {
           if (!qrNotified) {
             qrNotified = true
             logEvent('info', {
