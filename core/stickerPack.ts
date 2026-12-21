@@ -379,11 +379,13 @@ export async function buildStickerPackMessage(
     options.timeoutMs
   )
 
+  const description = stickerPackDescription(input.description)
   const stickerPackMessage: proto.Message.IStickerPackMessage = {
     name,
     publisher,
     stickerPackId: packId,
-    packDescription: stickerPackDescription(input.description),
+    caption: description,
+    packDescription: description,
     stickerPackOrigin: proto.Message.StickerPackMessage.StickerPackOrigin.USER_CREATED,
     stickerPackSize: zipBuffer.length,
     stickers: stickerMetadata,
@@ -447,16 +449,32 @@ export async function sendStickerPack(
   const userJid = jidNormalizedUser(sock?.user?.id || '')
   const waMessage = generateWAMessageFromContent(
     chat,
-    { stickerPackMessage } as any,
+    {
+      stickerPackMessage,
+      messageContextInfo: { messageSecret: crypto.randomBytes(32) },
+    } as any,
     {
       quoted: options.quoted,
       userJid,
       messageId: options.messageId,
     } as any
   )
-  await sock.relayMessage(chat, waMessage.message, {
-    messageId: waMessage.key.id,
-    additionalAttributes: { type: 'media', mediatype: 'sticker_pack' },
-  })
+  try {
+    await sock.relayMessage(chat, waMessage.message, {
+      messageId: waMessage.key.id,
+      additionalAttributes: { type: 'media' },
+      awaitServerAck: true,
+    })
+  } catch (error: any) {
+    const status = Number(error?.output?.statusCode ?? error?.data?.statusCode ?? 0)
+    const reason = String(error?.message || error || 'error desconocido')
+    const detail =
+      status === 479
+        ? 'WhatsApp rechazó el stanza del pack (479 smax-invalid).'
+        : status
+          ? `WhatsApp rechazó el pack (${status}): ${reason}`
+          : reason
+    throw new Error(`No se pudo enviar el pack: ${detail}`)
+  }
   return { messageId: waMessage.key.id, stickerPackMessage }
 }

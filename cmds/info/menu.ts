@@ -190,48 +190,66 @@ function mediaKind(url: string, configured: string) {
   return 'auto'
 }
 
-async function sendMenuMedia(m: any, settings: any) {
+const MENU_CAPTION_LIMIT = 1024
+const MENU_TEXT_LIMIT = 4096
+
+function splitMenuText(text: string, limit: number): [string, string] {
+  if (text.length <= limit) return [text, '']
+  let cut = text.lastIndexOf('\n', limit)
+  if (cut < Math.floor(limit * 0.5)) {
+    const space = text.lastIndexOf(' ', limit)
+    cut = space > cut ? space : limit
+  }
+  if (cut <= 0) cut = limit
+  return [text.slice(0, cut).trimEnd(), text.slice(cut).replace(/^\n+/, '').trimStart()]
+}
+
+function menuMediaCandidates(settings: any) {
   const media = String(settings.menuGif || botConfig.menuGif || '').trim()
   const kind = mediaKind(media, String(settings.menuType || 'auto'))
-
-  const sendImage = async (url: string) => {
-    try {
-      return await m.send({ image: { url } })
-    } catch {
-      return null
-    }
-  }
-  const sendVideo = async (url: string) => {
-    try {
-      return await m.send({
-        video: { url },
-        mimetype: 'video/mp4',
-        gifPlayback: true,
-      })
-    } catch {
-      return null
-    }
-  }
-
+  const image = (url: string) => ({ kind: 'image' as const, content: { image: { url } } })
+  const video = (url: string) => ({
+    kind: 'video' as const,
+    content: { video: { url }, mimetype: 'video/mp4', gifPlayback: true },
+  })
+  const candidates: Array<{ kind: 'image' | 'video'; content: any }> = []
   if (media) {
-    if (kind === 'image') {
-      const sent = await sendImage(media)
-      if (sent) return sent
-    } else {
-      const sent = await sendVideo(media)
-      if (sent) return sent
-      if (kind === 'auto') {
-        const image = await sendImage(media)
-        if (image) return image
-      }
+    if (kind === 'image') candidates.push(image(media))
+    else {
+      candidates.push(video(media))
+      if (kind === 'auto') candidates.push(image(media))
     }
   }
+  if (settings.banner) candidates.push(image(String(settings.banner)))
+  return candidates
+}
 
-  if (settings.banner) {
-    const sent = await sendImage(String(settings.banner))
-    if (sent) return sent
+async function sendMenuText(m: any, text: string) {
+  let pending = text
+  let sent: any = null
+  while (pending) {
+    const [chunk, rest] = splitMenuText(pending, MENU_TEXT_LIMIT)
+    sent = await m.reply(chunk)
+    pending = rest
   }
-  return null
+  return sent
+}
+
+async function sendMenu(m: any, settings: any, text: string) {
+  const candidates = menuMediaCandidates(settings)
+  if (!candidates.length) return m.reply(text)
+
+  const [caption, rest] = splitMenuText(text, MENU_CAPTION_LIMIT)
+  for (const candidate of candidates) {
+    try {
+      const sent = await m.send({ ...candidate.content, caption })
+      if (sent) {
+        if (rest) await sendMenuText(m, rest)
+        return sent
+      }
+    } catch {}
+  }
+  return m.reply(text)
 }
 
 export default {
@@ -251,8 +269,6 @@ export default {
     const style = String(settings.menuStyle || 'clasico')
     const custom = buildCustom(settings, m.pushName, activePrefix, style)
     const text = custom || buildMenu(settings, m.pushName, activePrefix, style)
-    const sent = await m.reply(text)
-    await sendMenuMedia(m, settings)
-    return sent
+    return sendMenu(m, settings, text)
   },
 }

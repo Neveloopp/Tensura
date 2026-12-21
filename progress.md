@@ -225,3 +225,18 @@ Actualizado: 2026-12-17
 - `sharp` sigue sin cargar en Android arm64; los assets del pack se generan con `ffmpeg` (flujo ya existente). Las pruebas de `raylaisUpload` usan un servidor HTTP local y una clave ficticia, sin consumir créditos ni tocar la clave real.
 - El bundle público contiene la frase “Ya no requieren aprobación manual” solo en la vista de administración (`Admin.tsx`, tras login); la página pública `/panel/stickers` no menciona aprobación ni simulación.
 - En producción el menú clásico del principal se ve como `╭─〔 TENSURAWA 〕` (nombre de la cuenta) y el orden verificado por el control de consola fue texto (`extendedTextMessage` con el menú) seguido de `videoMessage`; `inject .setot` mostró la ayuda del comando y `pack Prueba Etapa 16` se envió correctamente al grupo de pruebas.
+
+## Etapa 17 — Menú combinado y entrega real de packs (2026-12-21)
+- [x] Diagnosticar el rechazo de packs: `tensura:test pack` (`3EB05B8CDB7FA2211D9EE3`) y el intento desde álbum (`3EB0DFC0F0DED585FC933C`) recibieron `smax-invalid (479)` ~120 ms después; `relayMessage()` no esperaba ACK y reportaba éxito falso.
+- [x] Corregir `core/stickerPack.ts`: quitar `mediatype` del atributo de `<message>` (Baileys ya lo envía en `<enc>`), añadir `messageContextInfo.messageSecret`, esperar ACK del servidor con `awaitServerAck: true` y propagar el error con el código; poner el enlace fijo tanto en `caption` como en `packDescription`.
+- [x] Corregir `scripts/patch-baileys.mjs`: detectar el bloque `getMediaType` real (`else if (message.stickerPackMessage)`) para no saltar el parche cuando `getEncMediaType` ya contiene `sticker_pack`.
+- [x] Cambiar `cmds/info/menu.ts` a envío combinado: multimedia con el texto como `caption` en un solo mensaje (clásico/minimal/tarjetas/personalizado); si supera 1024 caracteres, el caption lleva el primer tramo y el resto se continúa como texto; si falla la multimedia, se envía el texto completo como respaldo; se conservan detección de tipo, fallback video→imagen→banner y estilos.
+- [x] Actualizar pruebas locales `sticker-pack-menu.test.ts`: caption y descripción con enlace, payload final del relay, `messageSecret`, `awaitServerAck`, rechazo 479, menú combinado corto/largo, tarjetas, minimal y fallback sin multimedia.
+- [x] Pasar typecheck backend, las cuatro pruebas locales (`forwarded`, `setot-raylais`, `public-stickers`, `sticker-pack-menu`) y `git diff --check`.
+- [ ] Commit, push, despliegue en `amateus`, `tg1` y `tg2`, y verificación real en `120363431175089392@g.us` (pack directo, pack citando álbum y `.menu` combinado).
+
+## Hallazgos etapa 17
+- El servidor rechazaba el sobre del pack por el atributo extra `mediatype` en `<message>`; el contenido del pack viaja cifrado de extremo a extremo, así que el fallo era del stanza y no del ZIP ni de los stickers.
+- Sin `awaitServerAck`, `relayMessage()` resolvía antes de que llegara el ACK de error; por eso el control reportaba “pack enviado” aunque WhatsApp lo hubiera descartado.
+- Los captions de multimedia en WhatsApp están limitados a 1024 caracteres; el menú clásico completo (64 comandos) ronda 2371, por lo que se divide en caption + continuación de texto en lugar de volver a enviar texto y multimedia por separado.
+- `patch-baileys.mjs` hacía un early-return con la subcadena `return 'sticker_pack'` presente ya en `getEncMediaType`, dejando `getMediaType` sin el caso `stickerPackMessage`; ahora se parchea correctamente aunque el envío también fija `type: 'media'`.

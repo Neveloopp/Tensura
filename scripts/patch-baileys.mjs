@@ -83,7 +83,7 @@ export function patchBaileysAndroidIdentity(
 export function patchBaileysMessagesSend(filePath = defaultTarget) {
   if (!fs.existsSync(filePath)) return { patched: false, changed: false, missing: true }
   const source = fs.readFileSync(filePath, 'utf8')
-  if (source.includes("return 'sticker_pack'")) {
+  if (source.includes('else if (message.stickerPackMessage)')) {
     return { patched: true, changed: false, missing: false }
   }
   const pattern = /([ \t]*)else if \(message\.stickerMessage\) \{\s*return 'sticker';\s*\}/
