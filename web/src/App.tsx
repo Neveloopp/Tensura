@@ -18,6 +18,7 @@ export default function App() {
       <AuthProvider>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/stickers" element={<Stickers />} />
           <Route element={<RequireAuth><Shell /></RequireAuth>}>
             <Route index element={<Dashboard />} />
             <Route path="bots" element={<Bots />} />
@@ -25,7 +26,6 @@ export default function App() {
             <Route path="bots/:botId" element={<BotSettingsPage />} />
             <Route path="main" element={<RequireOwner><BotSettingsPage mainOnly /></RequireOwner>} />
             <Route path="groups" element={<Groups />} />
-            <Route path="stickers" element={<Stickers />} />
             <Route path="account" element={<AccountPage />} />
             <Route path="admin" element={<RequireOwner><Admin /></RequireOwner>} />
             <Route path="*" element={<NotFound />} />

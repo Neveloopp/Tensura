@@ -16,6 +16,7 @@ import { patchAudioStickerProtocol } from '../audioSticker.ts'
 import { rememberAlbums } from '../album.ts'
 import { handleAfkMessage } from '../afk.ts'
 import { trackOutgoingMessages } from '../outgoingTracker.ts'
+import { patchSocketForwardMarking } from '../forwarded.ts'
 import { recordGroupMessage } from '../groupActivity.ts'
 import { isSilenced } from '../moderation.ts'
 import { smsg } from '../message.ts'
@@ -1046,6 +1047,7 @@ export class SubBotManager {
         })
       }
       trackOutgoingMessages(sock)
+      patchSocketForwardMarking(sock)
       sock.ev.on('creds.update', saveCreds)
       this.bindEvents(entry, sock)
     } catch (error: any) {

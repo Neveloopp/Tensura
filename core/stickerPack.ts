@@ -24,6 +24,15 @@ const STICKER_PACK_THUMBNAIL_HKDF = 'Sticker Pack Thumbnail'
 const MAX_STICKERS = 60
 const MAX_STICKER_BYTES = 1024 * 1024
 const THUMBNAIL_SIZE = 252
+export const STICKER_PACK_CHANNEL_LINK =
+  'https://whatsapp.com/channel/0029VbDt0ID9Gv7YzDCsgW09'
+
+export function stickerPackDescription(value?: string) {
+  const base = String(value || '').trim()
+  if (!base) return STICKER_PACK_CHANNEL_LINK
+  if (base.includes(STICKER_PACK_CHANNEL_LINK)) return base
+  return `${base}\n${STICKER_PACK_CHANNEL_LINK}`
+}
 
 let mediaMappingsReady = false
 let baileysStickerPackPatchChecked = false
@@ -374,7 +383,7 @@ export async function buildStickerPackMessage(
     name,
     publisher,
     stickerPackId: packId,
-    packDescription: input.description || undefined,
+    packDescription: stickerPackDescription(input.description),
     stickerPackOrigin: proto.Message.StickerPackMessage.StickerPackOrigin.USER_CREATED,
     stickerPackSize: zipBuffer.length,
     stickers: stickerMetadata,

@@ -162,9 +162,9 @@ export default function Admin() {
           </Panel>
 
           <Panel className="p-5">
-            <p className="kicker mb-2">Solicitudes de stickers</p>
-            <p className="text-xs text-mute leading-relaxed">Revisa y aprueba los stickers enviados por los usuarios.</p>
-            <Link to="/stickers" className="btn btn-ghost btn-sm mt-3"><Icon name="stickers" size={14} /> Ir a revisión</Link>
+            <p className="kicker mb-2">Stickers del canal</p>
+            <p className="text-xs text-mute leading-relaxed">La página pública permite enviar stickers directamente al canal. Ya no requieren aprobación manual.</p>
+            <Link to="/stickers" className="btn btn-ghost btn-sm mt-3"><Icon name="stickers" size={14} /> Abrir página pública</Link>
           </Panel>
 
           {result?.errors.length ? (

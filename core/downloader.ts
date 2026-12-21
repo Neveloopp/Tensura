@@ -8,7 +8,7 @@ import axios from 'axios'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import botConfig from '../settings.ts'
-import { ensureTmpDir, formatBytes, sanitizeFilename, tempFile } from './utils.ts'
+import { ensureTmpDir, extensionFromMime, formatBytes, sanitizeFilename, tempFile } from './utils.ts'
 
 const API_TIMEOUT_MS = 30_000
 const TEXT_TIMEOUT_MS = 30_000
@@ -205,6 +205,110 @@ export async function raylais(
       ...(config.headers || {}),
     },
   })
+}
+
+export type RaylaisUploadInput = {
+  data: Buffer
+  filename?: string
+  mimetype?: string
+  key?: string
+  baseUrl?: string
+  timeoutMs?: number
+}
+
+export type RaylaisUploadResult = {
+  url: string
+  raw: any
+}
+
+function raylaisUploadError(status: number, detail: string) {
+  const clean = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 180)
+  if (status === 400) {
+    return `Raylais rechazó el archivo: ${clean || 'No file provided'}.`
+  }
+  if (status === 401 || status === 403) {
+    return 'Raylais rechazó la clave API: clave ausente o inválida.'
+  }
+  if (status === 429) {
+    return 'Raylais agotó el límite mensual de subidas.'
+  }
+  if (status >= 500) {
+    return `Raylais no pudo leer el archivo o subirlo a GitHub${clean ? `: ${clean}` : '.'}`
+  }
+  return `Raylais respondió HTTP ${status}${clean ? `: ${clean}` : '.'}`
+}
+
+export async function raylaisUpload(input: RaylaisUploadInput): Promise<RaylaisUploadResult> {
+  const key = String(input?.key ?? botConfig.api.raylais.key ?? '').trim()
+  if (!key) throw new Error('Falta configurar la clave API de Raylais.')
+  const data = input?.data
+  if (!Buffer.isBuffer(data) || !data.length) {
+    throw new Error('El archivo para subir a Raylais está vacío.')
+  }
+  const baseUrl = String(input?.baseUrl ?? botConfig.api.raylais.url ?? 'https://app.raylais.cc.cd')
+    .trim()
+    .replace(/\/+$/, '')
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    throw new Error('La URL base de Raylais no es válida.')
+  }
+  const mimetype = String(input?.mimetype || 'application/octet-stream').trim()
+  let filename = sanitizeFilename(input?.filename || 'archivo', 'archivo')
+  if (!/\.[A-Za-z0-9]{2,5}$/.test(filename)) {
+    filename += extensionFromMime(mimetype, '.bin')
+  }
+
+  const form = new FormData()
+  form.append('file', new Blob([new Uint8Array(data)], { type: mimetype }), filename)
+
+  const timeoutMs = Math.max(5_000, Number(input?.timeoutMs || 60_000))
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`${baseUrl}/api/cdnupload`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': key,
+        accept: 'application/json',
+      },
+      body: form,
+      signal: controller.signal,
+    })
+    let body: any = null
+    try {
+      body = await response.json()
+    } catch {
+      body = null
+    }
+    if (!response.ok) {
+      throw new Error(raylaisUploadError(response.status, body?.error || body?.message || ''))
+    }
+    const url = String(body?.result?.url || '').trim()
+    if (body?.success !== true || !url) {
+      throw new Error(
+        raylaisUploadError(
+          response.status,
+          body?.error || body?.message || 'La respuesta de Raylais no incluyó una URL.'
+        )
+      )
+    }
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error('Raylais devolvió una URL inválida.')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Raylais devolvió una URL inválida.')
+    }
+    return { url, raw: body }
+  } catch (error: any) {
+    if (error?.name === 'AbortError') {
+      throw new Error('Raylais tardó demasiado en responder.')
+    }
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export function parseYouTubeId(value: string): string {

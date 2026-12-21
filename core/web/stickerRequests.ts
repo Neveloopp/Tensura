@@ -236,9 +236,74 @@ class StickerRequestStore {
 
 export const stickerRequestStore = new StickerRequestStore()
 
+export const PUBLIC_STICKER_ACCOUNT_ID = 'public'
+const PUBLIC_STICKER_MIN_DELAY_MS = 4_500
+const PUBLIC_STICKER_MAX_DELAY_MS = 7_000
+
 export function stickerRequestView(request: StickerRequest) {
   const { mediaFile, ...rest } = request
   return { ...rest, mediaUrl: `/api/stickers/requests/${request.id}/media` }
+}
+
+export function publicStickerView(request: StickerRequest) {
+  const status = request.status === 'pending' ? 'processing' : request.status
+  return {
+    id: request.id,
+    kind: request.kind,
+    status,
+    createdAt: request.createdAt,
+    updatedAt: request.updatedAt,
+    error:
+      status === 'failed'
+        ? 'No se pudo publicar el sticker. Inténtalo de nuevo con otro archivo.'
+        : '',
+  }
+}
+
+export function publicStickerAnalysisDelayMs() {
+  const override = process.env.STICKER_ANALYSIS_DELAY_MS
+  if (override !== undefined && String(override).trim() !== '') {
+    const parsed = Number(override)
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.min(parsed, 120_000)
+  }
+  return (
+    PUBLIC_STICKER_MIN_DELAY_MS +
+    Math.floor(Math.random() * (PUBLIC_STICKER_MAX_DELAY_MS - PUBLIC_STICKER_MIN_DELAY_MS + 1))
+  )
+}
+
+export function getPublicStickerRequest(id: string): ReturnType<typeof publicStickerView> | null {
+  const request = stickerRequestStore.get(String(id || ''))
+  if (!request || request.accountId !== PUBLIC_STICKER_ACCOUNT_ID) return null
+  return publicStickerView(request)
+}
+
+export async function createPublicStickerRequest(
+  input: Omit<StickerRequestInput, 'accountId' | 'accountLabel'>,
+  media: Buffer
+): Promise<StickerRequest> {
+  const request = await stickerRequestStore.create(
+    {
+      ...input,
+      accountId: PUBLIC_STICKER_ACCOUNT_ID,
+      accountLabel: 'Público',
+      kind: input.kind === 'audio' ? 'audio' : 'normal',
+    },
+    media
+  )
+  stickerRequestStore.update(request.id, {
+    status: 'processing',
+    groupStatus: 'sent',
+    groupError: '',
+    error: '',
+    rejectReason: '',
+  })
+  const delay = publicStickerAnalysisDelayMs()
+  const timer = setTimeout(() => {
+    void processStickerRequest(request.id)
+  }, delay)
+  timer.unref?.()
+  return stickerRequestStore.get(request.id) || request
 }
 
 function mainSocket(): any {
@@ -251,7 +316,7 @@ function mainSocket(): any {
   return sock
 }
 
-function runtime(target: 'group' | 'channel'): RuntimeCheck {
+function runtime(): RuntimeCheck {
   try {
     const sock = mainSocket()
     const botId = normalizeJid(sock.user.id)
@@ -265,16 +330,7 @@ function runtime(target: 'group' | 'channel'): RuntimeCheck {
         config: null,
       }
     }
-    if (target === 'group' && !config.group) {
-      return {
-        ok: false,
-        status: 409,
-        error: 'El grupo de revisión no está configurado. Usa stch --config group -here.',
-        sock: null,
-        config: null,
-      }
-    }
-    if (target === 'channel' && !config.channel) {
+    if (!config.channel) {
       return {
         ok: false,
         status: 409,
@@ -295,136 +351,27 @@ function runtime(target: 'group' | 'channel'): RuntimeCheck {
   }
 }
 
-export function checkStickerGroup(): RuntimeCheck {
-  return runtime('group')
-}
-
 export function checkStickerChannel(): RuntimeCheck {
-  return runtime('channel')
+  return runtime()
 }
 
-function requestCaption(request: StickerRequest) {
-  const lines = [
-    'Solicitud de sticker',
-    `Tipo: ${request.kind === 'audio' ? 'Con sonido' : 'Normal'}`,
-    `Cuenta: ${request.accountLabel || request.accountId}`,
-  ]
-  if (request.note) lines.push(`Mensaje: ${request.note}`)
-  lines.push(`ID: ${request.id}`)
-  lines.push('')
-  lines.push('Responde a este mensaje con: aprobado')
-  return lines.join('\n').slice(0, 1000)
-}
-
-export async function notifyStickerRequestGroup(id: string) {
-  const request = stickerRequestStore.get(id)
-  if (!request) return
-  const check = checkStickerGroup()
-  if (!check.ok) {
-    stickerRequestStore.update(id, { groupStatus: 'error', groupError: check.error })
-    return
+export async function resumePublicStickerRequests() {
+  const pending = stickerRequestStore
+    .listAll()
+    .filter(
+      request =>
+        request.accountId === PUBLIC_STICKER_ACCOUNT_ID &&
+        (request.status === 'processing' || request.status === 'pending')
+    )
+  for (const request of pending) {
+    if (request.status !== 'processing') {
+      stickerRequestStore.update(request.id, { status: 'processing', groupStatus: 'sent' })
+    }
+    const timer = setTimeout(() => {
+      void processStickerRequest(request.id)
+    }, 1_500)
+    timer.unref?.()
   }
-  const sock = check.sock
-  const config = check.config
-  if (!sock || !config) {
-    stickerRequestStore.update(id, { groupStatus: 'error', groupError: check.error || 'STCH no disponible.' })
-    return
-  }
-  try {
-    const media = await fs.promises.readFile(stickerRequestStore.mediaPath(request))
-    const payload: any = request.mime.startsWith('video/')
-      ? { video: media, mimetype: request.mime, caption: requestCaption(request) }
-      : { image: media, caption: requestCaption(request) }
-    const sent = await sock.sendMessage(config.group, payload)
-    stickerRequestStore.update(id, {
-      groupStatus: 'sent',
-      groupError: '',
-      groupMessageId: String(sent?.key?.id || ''),
-    })
-  } catch (error: any) {
-    stickerRequestStore.update(id, {
-      groupStatus: 'error',
-      groupError: String(error?.message || error).slice(0, 300),
-    })
-  }
-}
-
-export type StickerReviewResult = {
-  ok: boolean
-  status: number
-  error?: string
-  request?: StickerRequest
-}
-
-export function approveStickerRequest(id: string, reviewedBy: string): StickerReviewResult {
-  const request = stickerRequestStore.get(id)
-  if (!request) return { ok: false, status: 404, error: 'Solicitud no encontrada.' }
-  if (!['pending', 'failed'].includes(request.status)) {
-    return { ok: false, status: 409, error: 'Esta solicitud ya fue revisada.' }
-  }
-  const ready = checkStickerChannel()
-  if (!ready.ok) return { ok: false, status: ready.status, error: ready.error }
-  const updated = stickerRequestStore.update(request.id, {
-    status: 'processing',
-    reviewedAt: new Date().toISOString(),
-    reviewedBy: clean(reviewedBy, 80),
-    error: '',
-    rejectReason: '',
-  })
-  void processStickerRequest(request.id)
-  return { ok: true, status: 202, request: updated || request }
-}
-
-export function rejectStickerRequest(
-  id: string,
-  reviewedBy: string,
-  reason = ''
-): StickerReviewResult {
-  const request = stickerRequestStore.get(id)
-  if (!request) return { ok: false, status: 404, error: 'Solicitud no encontrada.' }
-  if (['done', 'processing', 'rejected'].includes(request.status)) {
-    return { ok: false, status: 409, error: 'Esta solicitud ya fue revisada.' }
-  }
-  const updated = stickerRequestStore.update(request.id, {
-    status: 'rejected',
-    reviewedAt: new Date().toISOString(),
-    reviewedBy: clean(reviewedBy, 80),
-    rejectReason: clean(reason, 300),
-    error: '',
-  })
-  return { ok: true, status: 200, request: updated || request }
-}
-
-export async function handleStickerGroupApproval(sock: any, m: any): Promise<boolean> {
-  if (!m?.isGroup || m.fromMe) return false
-  if (!/^aprobado[.!]*$/i.test(String(m.text || '').trim())) return false
-  const quotedId = String(m.quoted?.id || '')
-  if (!quotedId) return false
-  const request = stickerRequestStore.findByGroupMessageId(quotedId)
-  if (!request || !['pending', 'failed'].includes(request.status)) return false
-  const botId = normalizeJid(sock?.user?.id || '')
-  if (!botId) return false
-  const config = getChannelConfig(getSettings(botId))
-  if (!config.enabled || !config.group || normalizeJid(m.chat) !== normalizeJid(config.group)) {
-    return false
-  }
-  const result = approveStickerRequest(request.id, `group:${jidNumber(m.sender)}`)
-  if (result.ok) {
-    const mention = `@${jidNumber(m.sender)}`
-    await sock
-      .sendMessage(
-        m.chat,
-        {
-          text: `✅ *Solicitud aprobada* por ${mention}. Publicando en el canal...`,
-          mentions: [m.sender],
-        },
-        { quoted: m.raw }
-      )
-      .catch(() => null)
-  } else {
-    await m.reply(`(>_<) ${result.error}`).catch(() => null)
-  }
-  return true
 }
 
 export async function processStickerRequest(id: string) {

@@ -190,31 +190,27 @@ function mediaKind(url: string, configured: string) {
   return 'auto'
 }
 
-async function sendMenuMedia(m: any, settings: any, text: string, compactText: string) {
+async function sendMenuMedia(m: any, settings: any) {
   const media = String(settings.menuGif || botConfig.menuGif || '').trim()
   const kind = mediaKind(media, String(settings.menuType || 'auto'))
-  const captions = [...new Set([text.length > 1024 ? compactText : text, compactText])]
 
   const sendImage = async (url: string) => {
-    for (const caption of captions) {
-      try {
-        return await m.send({ image: { url }, caption })
-      } catch {}
+    try {
+      return await m.send({ image: { url } })
+    } catch {
+      return null
     }
-    return null
   }
   const sendVideo = async (url: string) => {
-    for (const caption of captions) {
-      try {
-        return await m.send({
-          video: { url },
-          mimetype: 'video/mp4',
-          gifPlayback: true,
-          caption,
-        })
-      } catch {}
+    try {
+      return await m.send({
+        video: { url },
+        mimetype: 'video/mp4',
+        gifPlayback: true,
+      })
+    } catch {
+      return null
     }
-    return null
   }
 
   if (media) {
@@ -254,18 +250,9 @@ export default {
 
     const style = String(settings.menuStyle || 'clasico')
     const custom = buildCustom(settings, m.pushName, activePrefix, style)
-    if (custom && custom.length > 1024) {
-      const sent = await sendMenuMedia(m, settings, '', '')
-      await m.reply(custom)
-      return sent
-    }
     const text = custom || buildMenu(settings, m.pushName, activePrefix, style)
-    const compactText = custom && custom.length <= 1024
-      ? custom
-      : buildMenu(settings, m.pushName, activePrefix, 'minimal')
-    const sent = await sendMenuMedia(m, settings, text, compactText)
-    if (sent) return sent
-
-    return m.reply(text)
+    const sent = await m.reply(text)
+    await sendMenuMedia(m, settings)
+    return sent
   },
 }

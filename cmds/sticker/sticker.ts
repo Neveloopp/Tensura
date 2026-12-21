@@ -5,6 +5,7 @@ import fs from 'fs'
 import botConfig from '../../settings.ts'
 import { createStickerBuffer, probeDuration } from '../../core/exif.ts'
 import { sendAudioSticker } from '../../core/audioSticker.ts'
+import { albumForMessage } from '../../core/album.ts'
 import { sendStickerPack } from '../../core/stickerPack.ts'
 import { downloadRawMedia } from '../../core/message.ts'
 import { createProgress } from '../../core/progress.ts'
@@ -27,6 +28,46 @@ type StickerSource = {
 
 const albumLocks = new Map<string, number>()
 const ALBUM_LOCK_MS = 60_000
+const ALBUM_WAIT_MS = 2_800
+const ALBUM_POLL_MS = 120
+const ALBUM_SETTLE_MS = 350
+
+function sleep(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms))
+}
+
+function currentAlbumMessages(quoted: any, m: any): any[] {
+  const parentId = String(quoted?.albumParentId || m.albumParentId || '')
+  if (parentId) {
+    const items = albumForMessage(parentId)
+    if (items.length) return items
+  }
+  if (quoted?.album?.length) return quoted.album
+  if (m.album?.length) return m.album
+  return []
+}
+
+export async function resolveAlbumMessages(m: any, quoted: any, withAudio: boolean): Promise<any[]> {
+  const parentId = String(quoted?.albumParentId || m.albumParentId || '')
+  let items = currentAlbumMessages(quoted, m)
+  if (withAudio || !parentId) return items
+
+  // Los hijos de un álbum pueden llegar en upserts separados; espera breve a que se completen.
+  const started = Date.now()
+  let lastCount = items.length
+  let lastChange = started
+  while (Date.now() - started < ALBUM_WAIT_MS) {
+    await sleep(ALBUM_POLL_MS)
+    items = currentAlbumMessages(quoted, m)
+    const now = Date.now()
+    if (items.length !== lastCount) {
+      lastCount = items.length
+      lastChange = now
+    }
+    if (items.length > 1 && now - lastChange >= ALBUM_SETTLE_MS) break
+  }
+  return items
+}
 
 function claimAlbum(parentId: string): boolean {
   const now = Date.now()
@@ -90,11 +131,7 @@ export default {
       ? { key: quoted.key, message: quoted.message, participant: quoted.key?.participant }
       : { key: m.raw?.key || m.key, message: m.message, participant: m.key?.participant }
 
-    const albumMessages = quoted?.album?.length
-      ? quoted.album
-      : m.album?.length
-        ? m.album
-        : []
+    const albumMessages = await resolveAlbumMessages(m, quoted, withAudio)
 
     const sources: StickerSource[] = []
     if (albumMessages.length) {

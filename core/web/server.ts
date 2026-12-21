@@ -10,10 +10,12 @@ import { purgeEnforced, purgeUnregistered, preRegistrationDeadline } from './pre
 import { editMediaForSticker } from '../exif.ts'
 import { allChats, getActivity, getChat, getSettings, updateChat, updateSettings } from '../system/database.ts'
 import {
-  approveStickerRequest,
-  checkStickerGroup,
-  notifyStickerRequestGroup,
-  rejectStickerRequest,
+  checkStickerChannel,
+  createPublicStickerRequest,
+  getPublicStickerRequest,
+  PUBLIC_STICKER_ACCOUNT_ID,
+  publicStickerView,
+  resumePublicStickerRequests,
   stickerRequestStore,
   stickerRequestView,
 } from './stickerRequests.ts'
@@ -31,7 +33,26 @@ const SESSION_FILE = path.resolve(
 const OAUTH_STATE_TTL = 15 * 60_000
 const MAX_STICKER_MEDIA_BYTES = 16 * 1024 * 1024
 const MAX_STICKER_JSON_BYTES = 24 * 1024 * 1024
-const MAX_ACTIVE_STICKER_REQUESTS = 10
+const MAX_ACTIVE_PUBLIC_STICKERS = 20
+const PUBLIC_STICKER_WINDOW_MS = 10 * 60_000
+const PUBLIC_STICKER_MAX_PER_WINDOW = 10
+const publicStickerAttempts = new Map<string, { count: number; resetAt: number }>()
+
+function allowPublicStickerSubmission(ip: string): boolean {
+  const now = Date.now()
+  for (const [key, entry] of publicStickerAttempts) {
+    if (entry.resetAt <= now) publicStickerAttempts.delete(key)
+  }
+  const key = String(ip || '').trim() || 'unknown'
+  const current = publicStickerAttempts.get(key)
+  if (!current || current.resetAt <= now) {
+    publicStickerAttempts.set(key, { count: 1, resetAt: now + PUBLIC_STICKER_WINDOW_MS })
+    return true
+  }
+  if (current.count >= PUBLIC_STICKER_MAX_PER_WINDOW) return false
+  current.count += 1
+  return true
+}
 
 type OAuthState = {
   verifier: string
@@ -308,6 +329,93 @@ function stickerMediaLooksValid(mime: string, data: Buffer) {
   return false
 }
 
+type ParsedStickerSubmission = {
+  kind: 'normal' | 'audio'
+  mime: string
+  filename: string
+  note: string
+  media: Buffer
+}
+
+type ParsedStickerResult = {
+  ok: boolean
+  status?: number
+  error?: string
+  value?: ParsedStickerSubmission
+}
+
+async function parseStickerSubmission(
+  body: any
+): Promise<ParsedStickerResult> {
+  const kind = body?.kind === 'audio' ? 'audio' : 'normal'
+  let mime = String(body?.mime || '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim()
+  if (mime === 'image/jpg') mime = 'image/jpeg'
+  if (!stickerMimeAllowed(mime)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Formato no compatible. Usa JPG, PNG, WEBP, GIF, MP4, MOV o WEBM.',
+    }
+  }
+  if (kind === 'audio' && !mime.startsWith('video/')) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Los stickers con sonido deben ser un video con audio.',
+    }
+  }
+  let data = String(body?.data || '')
+  const comma = data.indexOf(',')
+  if (data.startsWith('data:') && comma >= 0) data = data.slice(comma + 1)
+  data = data.replace(/\s+/g, '')
+  if (!data) return { ok: false, status: 400, error: 'Falta el archivo.' }
+  if (Math.ceil((data.length * 3) / 4) > MAX_STICKER_MEDIA_BYTES) {
+    return { ok: false, status: 413, error: 'El archivo supera el límite de 16 MB.' }
+  }
+  let media: Buffer = Buffer.from(data, 'base64')
+  if (!media.length || media.length > MAX_STICKER_MEDIA_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      error: 'El archivo está vacío o supera el límite de 16 MB.',
+    }
+  }
+  if (!stickerMediaLooksValid(mime, media)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'El archivo no coincide con su formato. Vuelve a seleccionarlo.',
+    }
+  }
+  const edit = body?.edit && typeof body.edit === 'object' ? body.edit : null
+  if (edit) {
+    try {
+      const edited = await editMediaForSticker(media, mime, edit)
+      media = edited.data
+      mime = edited.mime
+    } catch (error: any) {
+      return {
+        ok: false,
+        status: 400,
+        error: String(error?.message || 'No se pudo aplicar el recorte al archivo.'),
+      }
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      kind,
+      mime,
+      filename: String(body?.filename || ''),
+      note: String(body?.note || ''),
+      media,
+    },
+  }
+}
+
 async function serveStickerMedia(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -428,6 +536,7 @@ export class SubBotWebServer {
     if (this.server) throw new Error('El panel web ya está iniciado.')
     await webAccountStore.init()
     await stickerRequestStore.init()
+    await resumePublicStickerRequests()
     await this.loadSessions()
     if (this.options.ownerPhone && this.options.ownerPassword) {
       try {
@@ -852,6 +961,7 @@ export class SubBotWebServer {
       if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Método no permitido')
 
       if (pathname === '/') return this.redirect(res, '/panel')
+      if (pathname === '/stickers') return this.redirect(res, '/panel/stickers')
       if (pathname === '/app.js' || pathname === '/style.css') return this.redirect(res, '/panel')
       if (pathname === '/favicon.svg') return this.redirect(res, '/panel/favicon.svg')
       if (pathname === '/panel' || pathname === '/panel/') return await serveFile(res, INDEX_FILE)
@@ -931,6 +1041,48 @@ export class SubBotWebServer {
       return json(res, 200, { ok: true }, { 'set-cookie': clearSessionCookie(req) })
     }
 
+    if (pathname === '/api/stickers/public' && method === 'POST') {
+      if (!allowPublicStickerSubmission(clientIp(req))) {
+        return json(res, 429, {
+          ok: false,
+          error: 'Demasiados envíos seguidos. Espera unos minutos antes de intentar de nuevo.',
+        })
+      }
+      const ready = checkStickerChannel()
+      if (!ready.ok) return json(res, ready.status, { ok: false, error: ready.error })
+      if (stickerRequestStore.countActive(PUBLIC_STICKER_ACCOUNT_ID) >= MAX_ACTIVE_PUBLIC_STICKERS) {
+        return json(res, 429, {
+          ok: false,
+          error: 'Hay muchos stickers en análisis en este momento. Inténtalo de nuevo en unos minutos.',
+        })
+      }
+      const body = await readJson(req, MAX_STICKER_JSON_BYTES)
+      const parsed = await parseStickerSubmission(body)
+      if (!parsed.ok || !parsed.value) {
+        return json(res, parsed.status || 400, {
+          ok: false,
+          error: parsed.error || 'No se pudo procesar el archivo.',
+        })
+      }
+      const request = await createPublicStickerRequest(
+        {
+          kind: parsed.value.kind,
+          mime: parsed.value.mime,
+          filename: parsed.value.filename,
+          note: parsed.value.note,
+        },
+        parsed.value.media
+      )
+      return json(res, 201, { ok: true, request: publicStickerView(request) })
+    }
+
+    const publicStickerMatch = pathname.match(/^\/api\/stickers\/public\/([a-zA-Z0-9_-]+)$/)
+    if (publicStickerMatch && method === 'GET') {
+      const request = getPublicStickerRequest(publicStickerMatch[1])
+      if (!request) return json(res, 404, { ok: false, error: 'Solicitud no encontrada.' })
+      return json(res, 200, { ok: true, request })
+    }
+
     const session = this.requireSession(req, res)
     if (!session) return
     const scope = this.sessionScope(session)
@@ -939,91 +1091,6 @@ export class SubBotWebServer {
       const account = await webAccountStore.getById(session.accountId)
       if (!account) return json(res, 404, { ok: false, error: 'Cuenta no encontrada.' })
       return json(res, 200, { ok: true, account: publicAccount(account) })
-    }
-
-    if (pathname === '/api/stickers/requests' && method === 'GET') {
-      const requests = stickerRequestStore.listForAccount(session.accountId)
-      return json(res, 200, { ok: true, requests: requests.map(stickerRequestView) })
-    }
-
-    if (pathname === '/api/stickers/requests' && method === 'POST') {
-      if (!this.requireSession(req, res, true)) return
-      const ready = checkStickerGroup()
-      if (!ready.ok) return json(res, ready.status, { ok: false, error: ready.error })
-      if (stickerRequestStore.countActive(session.accountId) >= MAX_ACTIVE_STICKER_REQUESTS) {
-        return json(res, 429, {
-          ok: false,
-          error: 'Tienes demasiadas solicitudes pendientes. Espera a que se revisen.',
-        })
-      }
-      const body = await readJson(req, MAX_STICKER_JSON_BYTES)
-      const kind = body?.kind === 'audio' ? 'audio' : 'normal'
-      let mime = String(body?.mime || '')
-        .toLowerCase()
-        .split(';')[0]
-        .trim()
-      if (mime === 'image/jpg') mime = 'image/jpeg'
-      if (!stickerMimeAllowed(mime)) {
-        return json(res, 400, {
-          ok: false,
-          error: 'Formato no compatible. Usa JPG, PNG, WEBP, GIF, MP4, MOV o WEBM.',
-        })
-      }
-      if (kind === 'audio' && !mime.startsWith('video/')) {
-        return json(res, 400, {
-          ok: false,
-          error: 'Las solicitudes con sonido deben ser un video con audio.',
-        })
-      }
-      let data = String(body?.data || '')
-      const comma = data.indexOf(',')
-      if (data.startsWith('data:') && comma >= 0) data = data.slice(comma + 1)
-      data = data.replace(/\s+/g, '')
-      if (!data) return json(res, 400, { ok: false, error: 'Falta el archivo.' })
-      if (Math.ceil((data.length * 3) / 4) > MAX_STICKER_MEDIA_BYTES) {
-        return json(res, 413, { ok: false, error: 'El archivo supera el límite de 16 MB.' })
-      }
-      let media: Buffer = Buffer.from(data, 'base64')
-      if (!media.length || media.length > MAX_STICKER_MEDIA_BYTES) {
-        return json(res, 413, { ok: false, error: 'El archivo está vacío o supera el límite de 16 MB.' })
-      }
-      if (!stickerMediaLooksValid(mime, media)) {
-        return json(res, 400, {
-          ok: false,
-          error: 'El archivo no coincide con su formato. Vuelve a seleccionarlo.',
-        })
-      }
-      const edit = body?.edit && typeof body.edit === 'object' ? body.edit : null
-      if (edit) {
-        try {
-          const edited = await editMediaForSticker(media, mime, edit)
-          media = edited.data
-          mime = edited.mime
-        } catch (error: any) {
-          return json(res, 400, {
-            ok: false,
-            error: String(error?.message || 'No se pudo aplicar el recorte al archivo.'),
-          })
-        }
-      }
-      const account = await webAccountStore.getById(session.accountId)
-      const accountLabel =
-        account?.oauthUsername ||
-        account?.oauthName ||
-        (session.phone ? `+${session.phone}` : session.accountId)
-      const request = await stickerRequestStore.create(
-        {
-          accountId: session.accountId,
-          accountLabel,
-          kind,
-          mime,
-          filename: String(body?.filename || ''),
-          note: String(body?.note || ''),
-        },
-        media
-      )
-      void notifyStickerRequestGroup(request.id)
-      return json(res, 201, { ok: true, request: stickerRequestView(request) })
     }
 
     if (pathname === '/api/stickers/admin/requests' && method === 'GET') {
@@ -1038,46 +1105,17 @@ export class SubBotWebServer {
 
     const stickerMediaMatch = pathname.match(/^\/api\/stickers\/requests\/([a-zA-Z0-9_-]+)\/media$/)
     if (stickerMediaMatch && (method === 'GET' || method === 'HEAD')) {
-      const request = stickerRequestStore.get(stickerMediaMatch[1])
-      if (!request) return json(res, 404, { ok: false, error: 'Solicitud no encontrada.' })
-      if (session.role !== 'owner' && request.accountId !== session.accountId) {
+      if (session.role !== 'owner') {
         return json(res, 403, { ok: false, error: 'No puedes ver este archivo.' })
       }
+      const request = stickerRequestStore.get(stickerMediaMatch[1])
+      if (!request) return json(res, 404, { ok: false, error: 'Solicitud no encontrada.' })
       return await serveStickerMedia(
         req,
         res,
         stickerRequestStore.mediaPath(request),
         request.mime
       )
-    }
-
-    const stickerReviewMatch = pathname.match(
-      /^\/api\/stickers\/requests\/([a-zA-Z0-9_-]+)\/(approve|reject)$/
-    )
-    if (stickerReviewMatch && method === 'POST') {
-      if (session.role !== 'owner') {
-        return json(res, 403, { ok: false, error: 'Solo el administrador puede revisar solicitudes.' })
-      }
-      if (!this.requireSession(req, res, true)) return
-      if (stickerReviewMatch[2] === 'approve') {
-        const result = approveStickerRequest(stickerReviewMatch[1], session.accountId)
-        if (!result.ok) return json(res, result.status, { ok: false, error: result.error })
-        return json(res, result.status, {
-          ok: true,
-          request: stickerRequestView(result.request as any),
-        })
-      }
-      const body = await readJson(req, 4 * 1024)
-      const result = rejectStickerRequest(
-        stickerReviewMatch[1],
-        session.accountId,
-        String(body?.reason || '')
-      )
-      if (!result.ok) return json(res, result.status, { ok: false, error: result.error })
-      return json(res, result.status, {
-        ok: true,
-        request: stickerRequestView(result.request as any),
-      })
     }
 
     if (pathname === '/api/raylais/key' && method === 'POST') {

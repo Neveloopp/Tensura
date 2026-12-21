@@ -5,6 +5,7 @@
  */
 import { downloadMediaMessage } from '@whiskeysockets/baileys'
 import { albumForMessage, albumParentForMessage } from './album.ts'
+import { markForwardedText } from './forwarded.ts'
 import { getCachedAudioSticker, rememberAudioSticker } from './messageCache.ts'
 import { getViewOnce, getViewOnceForMessage } from './viewOnce.ts'
 import { getQuotedMedia, rememberQuotedMedia } from './mediaCache.ts'
@@ -109,8 +110,9 @@ export async function smsg(sock: any, raw: any) {
 
   m.reply = async (text: string, options: any = {}) => {
     const quoted = options?.quoted || raw
-    const payload: any = { text: String(text ?? ''), ...options }
-    delete payload.quoted
+    const content: any = { text: String(text ?? ''), ...options }
+    delete content.quoted
+    const payload = markForwardedText(content, m.chat)
     try {
       return await sock.sendMessage(m.chat, payload, { quoted })
     } catch (error: any) {
@@ -122,7 +124,10 @@ export async function smsg(sock: any, raw: any) {
   }
 
   m.send = async (content: any, options: any = {}) => {
-    return sock.sendMessage(m.chat, content, { quoted: raw, ...options })
+    return sock.sendMessage(m.chat, markForwardedText(content, m.chat), {
+      quoted: raw,
+      ...options,
+    })
   }
 
   m.react = async (emoji: string) => {

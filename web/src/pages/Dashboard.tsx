@@ -108,7 +108,7 @@ export default function Dashboard() {
             </Link>
             <Link className="group-row" to="/stickers">
               <span className="w-8 h-8 rounded-lg grid place-items-center" style={{ background: 'var(--accent-soft)' }}><Icon name="stickers" size={15} /></span>
-              <span className="flex-1"><span className="text-sm font-medium block">Stickers</span><span className="text-[11px] text-mute">Solicitudes y revisión</span></span>
+              <span className="flex-1"><span className="text-sm font-medium block">Stickers</span><span className="text-[11px] text-mute">Envío público al canal</span></span>
               <Icon name="chevronRight" size={15} className="text-mute" />
             </Link>
           </div>

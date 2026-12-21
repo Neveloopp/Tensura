@@ -38,7 +38,7 @@ export default function Login() {
             en un solo panel.
           </h1>
           <p className="mt-5 text-mute leading-relaxed max-w-md">
-            Vincula cuentas de WhatsApp, personaliza el menú, administra grupos y revisa stickers desde una interfaz limpia, rápida y segura.
+            Vincula cuentas de WhatsApp, personaliza el menú, administra grupos y publica stickers en el canal desde una interfaz limpia, rápida y segura.
           </p>
           <div className="mt-8 grid grid-cols-2 gap-3 max-w-lg">
             {[

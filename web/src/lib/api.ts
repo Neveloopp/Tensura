@@ -79,18 +79,12 @@ export type Group = {
   }
 }
 
-export type StickerRequest = {
+export type PublicStickerRequest = {
   id: string
-  accountId: string
-  accountLabel: string
   kind: 'normal' | 'audio'
-  mime: string
-  filename: string
-  note: string
-  status: string
+  status: 'processing' | 'done' | 'failed' | string
   createdAt: string
-  reviewedAt?: string
-  reason?: string
+  updatedAt: string
   error?: string
 }
 
@@ -167,20 +161,13 @@ export const api = {
   groups: () => request<{ ok: true; data: { groups: Group[] } }>('/api/groups').then(r => r.data.groups),
   saveGroup: (jid: string, patch: Record<string, any>) =>
     request(`/api/groups/${encodeURIComponent(jid)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-  stickerRequests: () =>
-    request<{ ok: true; requests: StickerRequest[] }>('/api/stickers/requests').then(r => r.requests),
-  adminStickerRequests: () =>
-    request<{ ok: true; requests: StickerRequest[] }>('/api/stickers/admin/requests').then(r => r.requests),
-  createStickerRequest: (input: { kind: 'normal' | 'audio'; mime: string; filename: string; note: string; data: string }) =>
-    request<{ ok: true; request: StickerRequest }>('/api/stickers/requests', {
+  createPublicSticker: (input: { kind: 'normal' | 'audio'; mime: string; filename: string; note: string; data: string }) =>
+    request<{ ok: true; request: PublicStickerRequest }>('/api/stickers/public', {
       method: 'POST',
       body: JSON.stringify(input),
     }).then(r => r.request),
-  reviewSticker: (id: string, action: 'approve' | 'reject', reason = '') =>
-    request(`/api/stickers/requests/${encodeURIComponent(id)}/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-    }),
+  publicSticker: (id: string) =>
+    request<{ ok: true; request: PublicStickerRequest }>(`/api/stickers/public/${encodeURIComponent(id)}`).then(r => r.request),
   saveRaylaisKey: (key: string) =>
     request<{ ok: true; account: Account }>('/api/raylais/key', {
       method: 'POST',
