@@ -9,6 +9,7 @@ import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import botConfig from '../settings.ts'
 import { ensureTmpDir, extensionFromMime, formatBytes, sanitizeFilename, tempFile } from './utils.ts'
+import { Youtube } from './youtube.ts'
 
 const API_TIMEOUT_MS = 30_000
 const TEXT_TIMEOUT_MS = 30_000
@@ -368,7 +369,8 @@ export async function resolveYouTube(input: string) {
 }
 
 export interface YouTubeDownload {
-  url: string
+  url?: string
+  buffer?: Buffer
   title?: string
   duration?: string
   size?: string
@@ -479,12 +481,60 @@ async function loadertoDownload(
   }
 }
 
+function youtubePlayResult(result: any, isVideo: boolean): YouTubeDownload {
+  if (!result?.status || !result?.data?.response) {
+    throw new Error(result?.msg || 'SaveTube no pudo descargar el contenido.')
+  }
+  const buffer = Buffer.isBuffer(result.data.response)
+    ? result.data.response
+    : Buffer.from(result.data.response)
+  if (!buffer.length) throw new Error('SaveTube devolvió un archivo vacío.')
+  if (buffer.length > botConfig.download.maxBytes) {
+    throw new Error(
+      `El archivo pesa ${formatBytes(buffer.length)} y el límite es ${formatBytes(botConfig.download.maxBytes)}.`
+    )
+  }
+  const extension = String(result.data.extension || (isVideo ? 'mp4' : 'mp3'))
+    .replace(/^\./, '')
+    .toLowerCase()
+  const fallbackName = `YouTube.${extension}`
+  const filename = String(result.data.filename || fallbackName)
+  const mimetype = isVideo
+    ? 'video/mp4'
+    : extension === 'm4a'
+      ? 'audio/mp4'
+      : extension === 'ogg' || extension === 'opus'
+        ? 'audio/ogg'
+        : 'audio/mpeg'
+  return {
+    buffer,
+    title: result.title || '',
+    duration: result.duration || '',
+    size: result.data.size || formatBytes(buffer.length),
+    provider: 'YouTube (SaveTube)',
+    filename,
+    mimetype,
+    format: result.data.quality || (isVideo ? 'video' : 'audio'),
+  }
+}
+
 export async function* youtubeDownloadSources(
   url: string,
   format: 'audio' | 'video',
   mode = 'medium'
 ): AsyncGenerator<YouTubeDownload> {
+  const youtube = new Youtube()
   const providers: Array<[string, () => Promise<YouTubeDownload>]> = [
+    [
+      'YouTube',
+      async () => {
+        if (format === 'audio') {
+          return youtubePlayResult(await youtube.audio(url), false)
+        }
+        const quality = mode === 'fast' ? 360 : 720
+        return youtubePlayResult(await youtube.video(url, quality), true)
+      },
+    ],
     ['Raylais', () => raylaisYtDownload(url, format, mode)],
     ['Loader.to', () => loadertoDownload(url, format, mode)],
   ]
@@ -499,7 +549,7 @@ export async function* youtubeDownloadSources(
   for (const [name, provider] of providers) {
     try {
       const result = await provider()
-      if (result?.url) yield result
+      if (result?.url || result?.buffer?.length) yield result
     } catch (error: any) {
       errors.push(`${name}: ${error?.message || 'error desconocido'}`)
     }

@@ -240,3 +240,15 @@ Actualizado: 2026-12-17
 - Sin `awaitServerAck`, `relayMessage()` resolvía antes de que llegara el ACK de error; por eso el control reportaba “pack enviado” aunque WhatsApp lo hubiera descartado.
 - Los captions de multimedia en WhatsApp están limitados a 1024 caracteres; el menú clásico completo (64 comandos) ronda 2371, por lo que se divide en caption + continuación de texto en lugar de volver a enviar texto y multimedia por separado.
 - `patch-baileys.mjs` hacía un early-return con la subcadena `return 'sticker_pack'` presente ya en `getEncMediaType`, dejando `getMediaType` sin el caso `stickerPackMessage`; ahora se parchea correctamente aunque el envío también fija `type: 'media'`.
+
+## Etapa 18 — Descargador Youtube/SaveTube como primer proveedor de play (2026-12-23)
+- [x] Añadir `core/youtube.ts` con la clase `Youtube` (SaveTube, desencriptación AES-128-CBC, formatos 360/720, descarga en buffer y conversión a audio MP3) y `core/youfetch.ts` con `YouFetch.extractVideoId`, `toSize`, `checkMp4` y `toAudio` (ffmpeg/libmp3lame). Se adaptó el import `./main.js` del script original a `./youfetch.ts` porque el repositorio no tiene `main.js`.
+- [x] Integrar `Youtube` como primer proveedor de `youtubeDownloadSources()` en `core/downloader.ts` para audio y video antes de Raylais y Loader.to; el resultado incluye `buffer` directo, respeta `DOWNLOAD_MAX_MB`, informa `YouTube (SaveTube)` y cae a los proveedores existentes si falla. `cmds/dow/play.ts` acepta `source.buffer` y mantiene el fallback por URL.
+- [x] Pruebas locales: typecheck backend, `youtube-play.test.ts` (extracción de ID, validación MP4, conversión MP3 real con ffmpeg, prioridad de `Youtube` y metadatos del proveedor), suite previa (`forwarded`, `setot-raylais`, `public-stickers`, `sticker-pack-menu`) y `git diff --check`.
+- [x] Verificación local real con `dQw4w9WgXcQ`: video 720p de 20.11 MB y audio 128 kbps de 3.25 MB vía SaveTube; flujo completo `play` + selección `aud` usando el nuevo proveedor sin fallback envió el MP3 de 3.25 MB.
+- [ ] Commit, push, despliegue en `amateus`, `tg1` y `tg2`, verificación de health/SHA y prueba real del comando `play` en `120363431175089392@g.us`.
+
+## Hallazgos etapa 18
+- El script original importaba `YouFetch` desde `./main.js`; no existía en el repositorio. Se implementó el auxiliar en `core/youfetch.ts` con las cuatro operaciones usadas (`extractVideoId`, `toSize`, `checkMp4`, `toAudio`) y se conservó el resto del script con cambios mínimos de tipado.
+- La disponibilidad de formatos de SaveTube depende del video: un video antiguo de prueba (`jNQXAC9IVRw`) solo ofrecía 240p/144p y el script (360/720) devolvía error; con `dQw4w9WgXcQ` funcionaron 360p/720p y el flujo continuó sin fallback. Si el nuevo proveedor falla, `youtubeDownloadSources()` sigue intentando Raylais y Loader.to.
+- El proveedor devuelve el `Buffer` ya descargado; `youtubePlayResult()` valida el límite de tamaño antes de entregarlo a `play`, que ya no vuelve a descargar la URL. La conversión de audio usa `ffmpeg` del sistema, disponible en Termux y en producción por el flujo de stickers.

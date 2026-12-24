@@ -172,7 +172,12 @@ export async function executePlaySelection({
       'medium'
     )) {
       try {
-        buffer = await getBuffer(source.url)
+        buffer = source.buffer?.length
+          ? source.buffer
+          : source.url
+            ? await getBuffer(source.url)
+            : undefined
+        if (!buffer?.length) throw new Error('No pude descargar el archivo.')
         download = source
         break
       } catch (error) {
